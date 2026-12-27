@@ -1,0 +1,11 @@
+# Editor and OS clutter
+.DS_Store
+Thumbs.db
+*.swp
+*~
+__pycache__/
+*.pyc
+
+# Local scratch files (not part of CiNitro)
+/temps.py
+/stress_test.py

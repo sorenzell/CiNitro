@@ -1,0 +1,125 @@
+{
+    "general": {
+        "type": "header",
+        "description": "Widget behaviour"
+    },
+    "expanded": {
+        "type": "checkbox",
+        "default": false,
+        "description": "Expanded view",
+        "tooltip": "Show the controls and telemetry panels. Use the MORE menu in the header to open them."
+    },
+    "layout": {
+        "type": "combobox",
+        "default": "detailed",
+        "options": {
+            "Detailed cards": "detailed",
+            "Minimal rings": "minimal"
+        },
+        "description": "Layout",
+        "tooltip": "Detailed cards show sparklines and meters. Minimal rings show four load gauges without plots."
+    },
+    "refresh_interval": {
+        "type": "spinbutton",
+        "default": 1.0,
+        "min": 0.5,
+        "max": 5.0,
+        "step": 0.5,
+        "units": "s",
+        "description": "Refresh interval",
+        "tooltip": "How often the widget samples CPU, memory, GPU, and Acer telemetry."
+    },
+    "temp_unit": {
+        "type": "combobox",
+        "default": "celsius",
+        "options": {
+            "Celsius (°C)": "celsius",
+            "Fahrenheit (°F)": "fahrenheit"
+        },
+        "description": "Temperature unit"
+    },
+    "show_sensors": {
+        "type": "checkbox",
+        "default": true,
+        "description": "List all temperature sensors in the Telemetry tab",
+        "tooltip": "Includes CPU core sensors, NVMe, Wi-Fi, ACPI, and thermal-zone sensors."
+    },
+    "controls": {
+        "type": "header",
+        "description": "Fan control defaults"
+    },
+    "fan_cpu_duty": {
+        "type": "spinbutton",
+        "default": 40,
+        "min": 20,
+        "max": 100,
+        "step": 5,
+        "units": "%",
+        "description": "Custom CPU fan duty",
+        "tooltip": "Fan duty used in Custom mode. Also updated by dragging the CPU fan slider."
+    },
+    "fan_gpu_duty": {
+        "type": "spinbutton",
+        "default": 40,
+        "min": 20,
+        "max": 100,
+        "step": 5,
+        "units": "%",
+        "description": "Custom GPU fan duty",
+        "tooltip": "Fan duty used in Custom mode. Also updated by dragging the GPU fan slider."
+    },
+    "power_source": {
+        "type": "header",
+        "description": "Power source switching"
+    },
+    "auto_switch_profiles": {
+        "type": "checkbox",
+        "default": true,
+        "description": "Automatically switch thermal mode with AC power",
+        "tooltip": "On battery, switch AC-only modes (Quiet, Performance, Turbo) to the remembered battery mode. When AC returns, restore the remembered AC mode."
+    },
+    "last_ac_profile": {
+        "type": "combobox",
+        "default": "balanced",
+        "options": {
+            "Eco": "low-power",
+            "Quiet": "quiet",
+            "Balanced": "balanced",
+            "Performance": "balanced-performance",
+            "Turbo": "performance"
+        },
+        "description": "Remembered AC mode",
+        "tooltip": "Restored when AC power connects. Updated automatically when you pick a mode while on AC."
+    },
+    "last_battery_profile": {
+        "type": "combobox",
+        "default": "balanced",
+        "options": {
+            "Eco": "low-power",
+            "Balanced": "balanced"
+        },
+        "description": "Remembered battery mode",
+        "tooltip": "Used when AC is unplugged from an AC-only mode. Updated automatically when you pick Eco or Balanced on battery."
+    },
+    "appearance": {
+        "type": "header",
+        "description": "Appearance"
+    },
+    "width": {
+        "type": "spinbutton",
+        "default": 380,
+        "min": 320,
+        "max": 560,
+        "step": 10,
+        "units": "px",
+        "description": "Widget width"
+    },
+    "opacity": {
+        "type": "scale",
+        "default": 88,
+        "min": 40,
+        "max": 100,
+        "step": 1,
+        "description": "Background opacity (%)"
+    }
+}
