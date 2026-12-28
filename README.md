@@ -154,6 +154,13 @@ A thermal-mode badge appears in the header when Acer controls are available.
 - **Layouts**
   - **Detailed cards** (default): CPU / GPU / RAM cards with rolling sparklines,
     live loads, temperatures, clocks, VRAM meter, and fan RPM.
+  - **Remembered collapsed positions:** each collapsed state keeps its own
+    top-left position (`detailed`, `minimal-row`, `minimal-square`, and
+    `minimal-sleep`), stored in `~/.config/cinitro/positions.json`. Dragging
+    updates the current state; switching states moves to that state’s saved
+    spot (clamped to the monitor work area), and automatic resizing never
+    overwrites saved positions. Collapsing from expanded returns to the saved
+    position for that state.
   - **Minimal rings**: open circular load gauges — no plots. Each ring's arc
     shows load or usage; the centre shows CPU/GPU temperature and RAM/VRAM
     used in GB. Collapsed layouts can be arranged **Row** (4 across, CPU GPU
@@ -356,7 +363,7 @@ present (including when it was installed outside this script).
 --yes             Don't ask confirmation questions
 --keep-driver     Keep Linuwu-Sense and its permissions
 --remove-driver   Remove Linuwu-Sense even if it wasn't installed by this script
---purge-config    Also delete saved CiNitro desklet settings
+--purge-config    Also delete saved CiNitro desklet settings and remembered positions
 ```
 
 ## Credits and license

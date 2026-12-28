@@ -3,6 +3,7 @@
 // Data collection lives in collector.js. This file only builds the Clutter/St
 // interface, draws the Cairo sparklines and meters, and handles settings.
 
+const ByteArray = imports.byteArray;
 const Cairo = imports.cairo;
 const Clutter = imports.gi.Clutter;
 const Desklet = imports.ui.desklet;
@@ -538,6 +539,13 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._autoOffsetX = 0;
         this._autoOffsetY = 0;
         this._initialClampDone = false;
+        this._savedPositions = {};
+        this._positionedStateKey = null;
+        this._pendingSaveAfterSettle = false;
+        this._pendingReturnStateKey = null;
+        this._userMovedWhileExpanded = false;
+        this._lastExpandedState = false;
+        this._dragEndId = 0;
         this._minimalData = {
             cpu: { pct: null, text: "—", color: COLOR_MUTED },
             ram: { pct: null, text: "— GB", color: COLOR_MUTED },
@@ -559,10 +567,18 @@ class CiNitroDesklet extends Desklet.Desklet {
 
         this._bindSettings();
         this._collector = new Collector.TelemetryCollector();
+        this._loadSavedPositions();
         try {
             this._gpuSuspended = this._collector.gpuRuntimeState() === "suspended";
         } catch (e) {
             this._gpuSuspended = false;
+        }
+        try {
+            if (this._draggable) {
+                this._dragEndId = this._draggable.connect("drag-end", () => this._onUserDragEnd());
+            }
+        } catch (e) {
+            this._dragEndId = 0;
         }
 
         this._buildUi();
@@ -741,6 +757,148 @@ class CiNitroDesklet extends Desklet.Desklet {
         return Math.round(Math.max(160, rowWidth, headerWidth));
     }
 
+    _positionsFilePath() {
+        return GLib.build_filenamev([GLib.get_user_config_dir(), "cinitro", "positions.json"]);
+    }
+
+    _loadSavedPositions() {
+        try {
+            const [ok, contents] = GLib.file_get_contents(this._positionsFilePath());
+            if (!ok || !contents) return;
+            const data = JSON.parse(ByteArray.toString(contents));
+            if (!data || typeof data !== "object") return;
+            for (const key of ["detailed", "minimal-row", "minimal-square", "minimal-sleep"]) {
+                const pos = data[key];
+                if (Array.isArray(pos) && pos.length === 2 &&
+                    isFinite(Number(pos[0])) && isFinite(Number(pos[1]))) {
+                    this._savedPositions[key] = {
+                        x: Math.round(Number(pos[0])),
+                        y: Math.round(Number(pos[1])),
+                    };
+                }
+            }
+        } catch (e) {
+            // Missing or malformed positions file: start fresh.
+        }
+    }
+
+    _writeSavedPositions() {
+        try {
+            const path = this._positionsFilePath();
+            GLib.mkdir_with_parents(GLib.path_get_dirname(path), 493);
+            const data = {};
+            for (const key of Object.keys(this._savedPositions)) {
+                const pos = this._savedPositions[key];
+                data[key] = [Math.round(pos.x), Math.round(pos.y)];
+            }
+            GLib.file_set_contents(path, JSON.stringify(data, null, 2) + "\n");
+        } catch (e) {
+            this._logError("saving positions failed", e);
+        }
+    }
+
+    _savePositionForState(key, x, y) {
+        if (!key) return;
+        const px = Math.round(x);
+        const py = Math.round(y);
+        const old = this._savedPositions[key];
+        if (old && old.x === px && old.y === py) return;
+        this._savedPositions[key] = { x: px, y: py };
+        this._writeSavedPositions();
+    }
+
+    _collapsedStateKey() {
+        if (this.layoutMode === "detailed") return "detailed";
+        if (this._gpuAsleepState()) return "minimal-sleep";
+        return this.ringLayoutMode === "square" ? "minimal-square" : "minimal-row";
+    }
+
+    _positionInWorkArea(x, y, w, h) {
+        const area = this._workAreaForRect({ x: x, y: y, width: w, height: h });
+        if (!area) return { x: Math.round(x), y: Math.round(y) };
+        return {
+            x: Math.round(Math.max(area.x, Math.min(x, area.x + area.width - w))),
+            y: Math.round(Math.max(area.y, Math.min(y, area.y + area.height - h))),
+        };
+    }
+
+    _placeAtPosition(x, y) {
+        if (!this.actor) return false;
+        const [w, h] = this.actor.get_transformed_size();
+        if (!(w > 1 && h > 1)) return false;
+        const pos = this._positionInWorkArea(x, y, w, h);
+        this.actor.set_position(pos.x, pos.y);
+        this._baseX = pos.x;
+        this._baseY = pos.y;
+        this._autoOffsetX = 0;
+        this._autoOffsetY = 0;
+        return pos;
+    }
+
+    _rememberCurrentPosition() {
+        if (!this.actor || this.expanded) return;
+        const x = this.actor.x;
+        const y = this.actor.y;
+        const [w, h] = this.actor.get_transformed_size();
+        if (!(w > 1 && h > 1)) return;
+        const pos = this._positionInWorkArea(x, y, w, h);
+        if (pos.x !== Math.round(x) || pos.y !== Math.round(y))
+            this.actor.set_position(pos.x, pos.y);
+        const key = this._collapsedStateKey();
+        this._positionedStateKey = key;
+        this._baseX = pos.x;
+        this._baseY = pos.y;
+        this._autoOffsetX = 0;
+        this._autoOffsetY = 0;
+        this._savePositionForState(key, pos.x, pos.y);
+    }
+
+    _onUserDragEnd() {
+        if (this._destroyed || !this.actor || !this.actor.mapped) return;
+        const x = this.actor.x;
+        const y = this.actor.y;
+        const [w, h] = this.actor.get_transformed_size();
+        if (!(w > 1 && h > 1)) return;
+        const pos = this._positionInWorkArea(x, y, w, h);
+        if (pos.x !== Math.round(x) || pos.y !== Math.round(y))
+            this.actor.set_position(pos.x, pos.y);
+        this._baseX = pos.x;
+        this._baseY = pos.y;
+        this._autoOffsetX = 0;
+        this._autoOffsetY = 0;
+        if (!this.expanded) {
+            const key = this._collapsedStateKey();
+            this._positionedStateKey = key;
+            this._savePositionForState(key, pos.x, pos.y);
+            this._pendingSaveAfterSettle = false;
+            this._pendingReturnStateKey = null;
+            this._userMovedWhileExpanded = false;
+        } else {
+            this._pendingSaveAfterSettle = true;
+            this._pendingReturnStateKey = null;
+            this._userMovedWhileExpanded = true;
+        }
+    }
+
+    _initialPositionSetup() {
+        this._clampToWorkArea();
+        if (this.expanded) {
+            this._positionedStateKey = null;
+            return;
+        }
+        const key = this._collapsedStateKey();
+        const saved = this._savedPositions[key];
+        if (saved) {
+            const pos = this._placeAtPosition(saved.x, saved.y);
+            this._positionedStateKey = key;
+            if (pos && (pos.x !== saved.x || pos.y !== saved.y))
+                this._savePositionForState(key, pos.x, pos.y);
+            this._pendingSaveAfterSettle = false;
+        } else {
+            this._rememberCurrentPosition();
+        }
+    }
+
     _workAreaForRect(rect) {
         const monitors = Main.layoutManager.monitors || [];
         let best = null;
@@ -788,6 +946,16 @@ class CiNitroDesklet extends Desklet.Desklet {
             this._baseY = y;
             this._autoOffsetX = 0;
             this._autoOffsetY = 0;
+            if (this._initialClampDone) {
+                if (!this.expanded) {
+                    const key = this._collapsedStateKey();
+                    this._positionedStateKey = key;
+                    this._savePositionForState(key, x, y);
+                    this._pendingSaveAfterSettle = false;
+                } else {
+                    this._pendingSaveAfterSettle = true;
+                }
+            }
         }
     }
 
@@ -796,7 +964,8 @@ class CiNitroDesklet extends Desklet.Desklet {
         if (!this._pendingResize) {
             const [w, h] = this.actor.get_transformed_size();
             if (!(w > 1 && h > 1)) return;
-            const [x, y] = this.actor.get_transformed_position();
+            const x = this.actor.x;
+        const y = this.actor.y;
             const area = this._workAreaForRect({ x: x, y: y, width: w, height: h });
             if (!area) return;
             this._syncBasePosition(x, y);
@@ -833,9 +1002,34 @@ class CiNitroDesklet extends Desklet.Desklet {
         const pending = this._pendingResize;
         this._pendingResize = null;
         if (!pending || !this.actor) return;
-        const [x, y] = this.actor.get_transformed_position();
+        const x = this.actor.x;
+        const y = this.actor.y;
         const [w, h] = this.actor.get_transformed_size();
         const old = pending.rect;
+        const key = this._collapsedStateKey();
+        const pendingReturn = !this.expanded && this._pendingReturnStateKey === key;
+        if (pendingReturn) this._pendingReturnStateKey = null;
+        const stateChanged = !this.expanded && key !== this._positionedStateKey;
+
+        if (pendingReturn || stateChanged) {
+            const saved = this._savedPositions[key];
+            if (saved) {
+                const pos = this._positionInWorkArea(saved.x, saved.y, w, h);
+                if (Math.abs(pos.x - x) >= 0.5 || Math.abs(pos.y - y) >= 0.5)
+                    this.actor.set_position(pos.x, pos.y);
+                this._baseX = pos.x;
+                this._baseY = pos.y;
+                this._autoOffsetX = 0;
+                this._autoOffsetY = 0;
+                this._positionedStateKey = key;
+                this._pendingSaveAfterSettle = false;
+                if (pos.x !== saved.x || pos.y !== saved.y)
+                    this._savePositionForState(key, pos.x, pos.y);
+                this._scheduleLayoutClamp();
+                return;
+            }
+        }
+
         let newX = pending.anchorH === "right" ? old.x + old.width - w : old.x;
         let newY = pending.anchorV === "bottom" ? old.y + old.height - h : old.y;
         const area = pending.area;
@@ -852,6 +1046,16 @@ class CiNitroDesklet extends Desklet.Desklet {
             this._autoOffsetX += dx;
             this._autoOffsetY += dy;
         }
+        if (stateChanged) {
+            const ax = this.actor.x;
+            const ay = this.actor.y;
+            this._baseX = Math.round(ax);
+            this._baseY = Math.round(ay);
+            this._autoOffsetX = 0;
+            this._autoOffsetY = 0;
+            this._positionedStateKey = key;
+            this._pendingSaveAfterSettle = true;
+        }
         this._scheduleLayoutClamp();
     }
 
@@ -866,6 +1070,12 @@ class CiNitroDesklet extends Desklet.Desklet {
             if (!this._destroyed) {
                 try {
                     this._clampToWorkArea(true);
+                    if (this._pendingSaveAfterSettle && !this.expanded) {
+                        this._rememberCurrentPosition();
+                        this._pendingSaveAfterSettle = false;
+                        this._userMovedWhileExpanded = false;
+                        this._pendingReturnStateKey = null;
+                    }
                 } catch (e) {
                     this._logError("layout clamp failed", e);
                 }
@@ -878,7 +1088,8 @@ class CiNitroDesklet extends Desklet.Desklet {
         if (!this.actor || !this.actor.mapped) return;
         const [w, h] = this.actor.get_transformed_size();
         if (!(w > 1 && h > 1)) return;
-        const [x, y] = this.actor.get_transformed_position();
+        const x = this.actor.x;
+        const y = this.actor.y;
         const area = this._workAreaForRect({ x: x, y: y, width: w, height: h });
         if (!area) return;
         const newX = Math.round(Math.max(area.x, Math.min(x, area.x + area.width - w)));
@@ -1009,6 +1220,10 @@ class CiNitroDesklet extends Desklet.Desklet {
     _applyExpanded() {
         this._prepareGeometryChange();
         const expanded = !!this.expanded;
+        const wasExpanded = this._lastExpandedState;
+        this._lastExpandedState = expanded;
+        if (wasExpanded && !expanded && !this._userMovedWhileExpanded)
+            this._pendingReturnStateKey = this._collapsedStateKey();
         this._expandedBox.visible = expanded;
         this._gpuSpecs.visible = expanded && this._gpuSpecsHasText;
         this._ramExtra.visible = expanded;
@@ -1814,9 +2029,9 @@ class CiNitroDesklet extends Desklet.Desklet {
             if (w > 1 && h > 1) {
                 this._initialClampDone = true;
                 try {
-                    this._clampToWorkArea();
+                    this._initialPositionSetup();
                 } catch (e) {
-                    this._logError("initial position clamp failed", e);
+                    this._logError("initial position setup failed", e);
                 }
             }
         }
@@ -2667,6 +2882,14 @@ class CiNitroDesklet extends Desklet.Desklet {
             this._clampTimerId = 0;
         }
         this._pendingResize = null;
+        if (this._dragEndId && this._draggable) {
+            try {
+                this._draggable.disconnect(this._dragEndId);
+            } catch (e) {
+                // Ignore rows already torn down with the actor.
+            }
+            this._dragEndId = 0;
+        }
         if (this._outsideClickId) {
             global.stage.disconnect(this._outsideClickId);
             this._outsideClickId = 0;

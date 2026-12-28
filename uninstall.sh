@@ -19,7 +19,7 @@ Options:
   --yes             Don't ask confirmation questions
   --keep-driver     Keep the Linuwu-Sense kernel driver and its permissions
   --remove-driver   Remove Linuwu-Sense even if it wasn't installed by this script
-  --purge-config    Also delete CiNitro's saved desklet settings
+  --purge-config    Also delete CiNitro's saved desklet settings and remembered positions
   --help            Show this help
 EOF
 }
@@ -77,6 +77,8 @@ if [ "$PURGE_CONFIG" = true ]; then
             rm -rf "$config_dir"
         fi
     done
+    rm -f "$POSITIONS_FILE"
+    rmdir "$POSITIONS_CONFIG_DIR" 2>/dev/null || true
     info "Removed saved desklet settings."
 fi
 
