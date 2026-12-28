@@ -8,9 +8,11 @@ with NitroSense-style controls for supported Acer Nitro and Predator laptops:
 - CPU / GPU load, temperature, clocks, power draw, and rolling sparklines
 - RAM / VRAM usage and swap
 - Two layouts: **Detailed cards** with sparklines and meters, or **Minimal
-  rings** — open load gauges in one row with no plots. When the NVIDIA GPU is
-  asleep, GPU/VRAM rings hide and the collapsed desklet compacts to two rings
-  (CPU + RAM) while staying anchored inside the monitor work area.
+  rings** — open load gauges with no plots, arranged either **4 in a row**
+  (CPU GPU RAM VRAM) or **2×2 square** (CPU RAM / GPU VRAM); expanded details
+  always use 4 in a row. When the NVIDIA GPU is asleep, GPU/VRAM rings hide
+  and the collapsed desklet compacts to two rings (CPU + RAM) while staying
+  anchored inside the monitor work area.
 - Every hwmon and thermal-zone temperature sensor, including Linuwu-Sense's
   Acer CPU/GPU/external EC sensors
 - Acer thermal modes reported by the firmware: **Eco, Quiet, Balanced,
@@ -30,6 +32,18 @@ CiNitro still works as a telemetry-only desklet.
 Minimal rings layout, selectable from **OPTIONS** in the header:
 
 ![Minimal rings view](docs/screenshots/minimal.png)
+
+Two ring arrangements are available from **OPTIONS → Ring layout**:
+
+```text
+Row (4 across):  CPU  GPU  RAM  VRAM
+Square (2×2):    CPU  RAM
+                 GPU  VRAM
+```
+
+Expanded details always switch the rings to the 4-in-a-row layout. Square mode keeps the same small ring diameter and uses a compact square card with compact header (about 205×213 px at width setting 370).
+
+![Minimal rings square layout](docs/screenshots/minimal-square.png)
 
 When the NVIDIA GPU is runtime-suspended, the GPU/VRAM rings hide and the
 collapsed desklet compacts to CPU + RAM rings. Resizing is edge-anchored so it
@@ -127,28 +141,33 @@ sudo systemctl enable --now power-profiles-daemon.service
 
 ## Using CiNitro
 
-The header has two drop-down menus:
+The header has an **OPTIONS** drop-down and a **DETAILS** button:
 
-- **OPTIONS** — switch between **Detailed cards** and **Minimal rings**, or
-  open **Configure…**.
-- **MORE** — open **Controls**, open **Telemetry**, or **Collapse details**.
+- **OPTIONS** — switch between **Detailed cards** and **Minimal rings**, choose
+  **Ring layout: Row / Square**, or open **Configure…**.
+- **DETAILS** — expand or collapse controls and telemetry. Expanding opens the
+  **CONTROLS** tab by default (or **TELEMETRY** when Acer controls are
+  unavailable); while expanded the button reads **LESS ▴**.
 
 A thermal-mode badge appears in the header when Acer controls are available.
 
 - **Layouts**
   - **Detailed cards** (default): CPU / GPU / RAM cards with rolling sparklines,
     live loads, temperatures, clocks, VRAM meter, and fan RPM.
-  - **Minimal rings**: one horizontal row of open circular load gauges in the
-    order **CPU, GPU, RAM, VRAM** — no plots. Each ring's arc shows load or
-    usage; the centre shows CPU/GPU temperature and RAM/VRAM used in GB.
+  - **Minimal rings**: open circular load gauges — no plots. Each ring's arc
+    shows load or usage; the centre shows CPU/GPU temperature and RAM/VRAM
+    used in GB. Collapsed layouts can be arranged **Row** (4 across, CPU GPU
+    RAM VRAM) or **Square** (2×2: CPU RAM / GPU VRAM, same small rings in a
+    compact square card). When details are
+    expanded, rings always use the **4-in-a-row** layout above the details.
     When the GPU is runtime-suspended, GPU/VRAM are hidden and the collapsed
     view compacts to balanced **CPU + RAM** rings with a compact header while
-    keeping **CINITRO**, the thermal badge, **OPTIONS**, and **MORE** visible.
-    Width/height changes are anchored to the nearest horizontal/vertical edge
-    of the monitor work area, so placements near the right side or bottom stay
-    on screen; user drags become the new anchor and automatic shifts are not
-    persisted. Opening Controls or Telemetry via **MORE** expands below the
-    ring row at the configured width.
+    keeping **CINITRO**, the thermal badge, **OPTIONS**, and **DETAILS**
+    visible. Width/height changes are anchored to the nearest horizontal/vertical
+    edge of the monitor work area, so placements near the right side or bottom
+    stay on screen; user drags become the new anchor and automatic shifts are
+    not persisted. Opening **DETAILS** expands below the ring row at the
+    configured width.
 - **CONTROLS** tab
   - **Thermal mode:** firmware-reported modes — **Eco**, **Quiet**, **Balanced**,
     **Performance**, plus **Turbo** on models that expose it. On battery, only
@@ -191,8 +210,9 @@ xlet-settings desklet cinitro@local -i <instance-id>
 
 | Setting | Default | Notes |
 |---|---|---|
-| Expanded view | off | Opened/collapsed from the **MORE** menu |
+| Expanded view | off | Opened/collapsed by the **DETAILS** button; opens CONTROLS by default |
 | Layout | Detailed cards | Detailed cards with plots, or minimal rings without plots |
+| Minimal ring layout | Row (4 across) | Collapsed minimal rings: Row or compact Square (2×2, small rings); expanded details always use Row |
 | Refresh interval | 1.0 s | 0.5–5 s; GPU polling is asynchronous and slows when collapsed (2× detailed, 4× rings-only, minimums 2 s / 4 s) |
 | Temperature unit | Celsius | Fahrenheit converts the display only |
 | List all temperature sensors in Telemetry tab | on | Shortens the telemetry panel when off |

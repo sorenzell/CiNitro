@@ -415,8 +415,8 @@ CiNitro installation complete.
   PPD disabled:   $([ "$PPD_DISABLED_BY_US" = "1" ] && echo yes || echo no)
   State file:     ${STATE_FILE}
 
-Use the OPTIONS menu in the widget header to pick Detailed or Minimal layout.
-Use the MORE menu to open CONTROLS / TELEMETRY.
+Use the OPTIONS menu in the widget header to pick layout and ring arrangement.
+Use the DETAILS button to open CONTROLS / TELEMETRY.
 Run ./uninstall.sh to remove the desklet and restore PPD.
 EOF
 

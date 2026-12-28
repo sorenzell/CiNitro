@@ -548,9 +548,9 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._outsideClickId = 0;
         this._focusWindowChangedId = 0;
         this._layoutItems = null;
-        this._moreControlsItem = null;
-        this._moreCollapseItem = null;
-        this._moreCollapseSeparator = null;
+        this._ringLayoutItems = null;
+        this._detailsButton = null;
+        this._detailsLabel = null;
 
         this._powerWasOnAc = null;
         this._powerPendingOnAc = null;
@@ -582,6 +582,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         this.settings.bind("temp_unit", "tempUnit", this._onUnitChanged);
         this.settings.bind("show_sensors", "showSensors", this._onShowSensorsChanged);
         this.settings.bind("layout", "layoutMode", this._onLayoutChanged);
+        this.settings.bind("ring_layout", "ringLayoutMode", this._onRingLayoutChanged);
         this.settings.bind("width", "widgetWidth", this._onWidthChanged);
         this.settings.bind("opacity", "widgetOpacity", this._onOpacityChanged);
         this.settings.bind("fan_cpu_duty", "fanCpuDuty");
@@ -683,7 +684,8 @@ class CiNitroDesklet extends Desklet.Desklet {
     }
 
     _isCompactRings() {
-        return this.layoutMode === "minimal" && !this.expanded && this._gpuAsleepState();
+        return this.layoutMode === "minimal" && !this.expanded &&
+            (this._gpuAsleepState() || this.ringLayoutMode === "square");
     }
 
     _ringGap() {
@@ -695,6 +697,29 @@ class CiNitroDesklet extends Desklet.Desklet {
         const gap = this._ringGap();
         const cellWidth = Math.max(64, Math.floor((width - gap * 3) / 4));
         return Math.min(128, Math.max(64, cellWidth - 4));
+    }
+
+    _effectiveRingLayout() {
+        // Expanded details always show the four rings in one row.
+        if (this.layoutMode !== "minimal" || this.expanded || this._gpuAsleepState())
+            return "row";
+        return this.ringLayoutMode === "square" ? "square" : "row";
+    }
+
+    _setRingLayout(layout) {
+        if (layout !== "row" && layout !== "square") return;
+        if (this.ringLayoutMode === layout) return;
+        this.settings.setValue("ring_layout", layout);
+        this._onRingLayoutChanged();
+    }
+
+    _updateRingLayoutChecks() {
+        if (!this._ringLayoutItems) return;
+        const active = this.ringLayoutMode === "square" ? "square" : "row";
+        for (const mode of ["row", "square"]) {
+            const item = this._ringLayoutItems[mode];
+            if (item && item.check) item.check.set_text(mode === active ? "✓" : "");
+        }
     }
 
     _configureCompactHeader(compact) {
@@ -850,6 +875,10 @@ class CiNitroDesklet extends Desklet.Desklet {
     }
 
     _onExpandedChanged() {
+        if (this.expanded) {
+            this._activeTab = this._acerAvailable === true ? "controls" : "details";
+            this._applyPageVisibility();
+        }
         this._applyExpanded();
     }
 
@@ -868,6 +897,13 @@ class CiNitroDesklet extends Desklet.Desklet {
 
     _onLayoutChanged() {
         this._applyLayout();
+    }
+
+    _onRingLayoutChanged() {
+        if (!this._minimalBody) return;
+        this._applyRingLayout();
+        this._refreshVisibleFromCache();
+        this._queueRepaintIdle();
     }
 
     _onWidthChanged() {
@@ -915,9 +951,11 @@ class CiNitroDesklet extends Desklet.Desklet {
     _applyRingLayout() {
         if (!this._root || !this._minimalBody) return;
         this._applyRootStyle(true);
+        this._updateRingLayoutChecks();
         const sig = this._layoutContentWidth() + ":" +
             (this._isCompactRings() ? "c" : "n") + ":" +
-            (this._gpuAsleepState() ? "s" : "a") + ":" + this._baseRingSize();
+            (this._gpuAsleepState() ? "s" : "a") + ":" +
+            this._effectiveRingLayout() + ":" + this._baseRingSize();
         if (sig !== this._ringSig) this._buildMinimalRings();
         this._lastGpuPollAt = 0;
         this._gpuIdleStreak = 0;
@@ -928,19 +966,12 @@ class CiNitroDesklet extends Desklet.Desklet {
 
     _toggleExpanded() {
         const next = !this.expanded;
-        this.settings.setValue("expanded", next);
-        this._applyExpanded();
-    }
-
-    _openPage(tab) {
-        if (tab !== "controls" && tab !== "details") return;
-        if (tab === "controls" && this._acerAvailable !== true) tab = "details";
-        if (this._activeTab !== tab) {
-            this._activeTab = tab;
+        if (next) {
+            this._activeTab = this._acerAvailable === true ? "controls" : "details";
             this._applyPageVisibility();
             this._queueRepaintIdle();
         }
-        if (!this.expanded) this.settings.setValue("expanded", true);
+        this.settings.setValue("expanded", next);
         this._applyExpanded();
     }
 
@@ -951,8 +982,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._gpuSpecs.visible = expanded && this._gpuSpecsHasText;
         this._ramExtra.visible = expanded;
         this._sensorsSection.visible = !!this.showSensors;
-        if (this._moreCollapseItem) this._moreCollapseItem.button.visible = expanded;
-        if (this._moreCollapseSeparator) this._moreCollapseSeparator.visible = expanded;
+        this._setText(this._detailsLabel, expanded ? "LESS ▴" : "DETAILS ▾");
         this._applyPageVisibility();
         this._applyRingLayout();
         this._refreshVisibleFromCache();
@@ -1082,36 +1112,25 @@ class CiNitroDesklet extends Desklet.Desklet {
             _("Detailed cards"), () => this._setLayout("detailed"), true);
         const minimal = this._makeDropdownItem(
             _("Minimal rings"), () => this._setLayout("minimal"), true);
+        const ringRow = this._makeDropdownItem(
+            _("Ring layout: Row"), () => this._setRingLayout("row"), true);
+        const ringSquare = this._makeDropdownItem(
+            _("Ring layout: Square"), () => this._setRingLayout("square"), true);
         const configure = this._makeDropdownItem(
             _("Configure…"), () => this.configureDesklet(), false);
         optionsMenu.add_actor(detailed.button);
         optionsMenu.add_actor(minimal.button);
         optionsMenu.add_actor(this._makeDropdownSeparator());
+        optionsMenu.add_actor(ringRow.button);
+        optionsMenu.add_actor(ringSquare.button);
+        optionsMenu.add_actor(this._makeDropdownSeparator());
         optionsMenu.add_actor(configure.button);
-
-        const moreMenu = vbox(0, "utw-dropdown");
-        const controls = this._makeDropdownItem(
-            _("Controls"), () => this._openPage("controls"), false);
-        const telemetry = this._makeDropdownItem(
-            _("Telemetry"), () => this._openPage("details"), false);
-        const collapseSep = this._makeDropdownSeparator();
-        const collapse = this._makeDropdownItem(
-            _("Collapse details"), () => this._toggleExpanded(), false);
-        moreMenu.add_actor(controls.button);
-        moreMenu.add_actor(telemetry.button);
-        moreMenu.add_actor(collapseSep);
-        moreMenu.add_actor(collapse.button);
 
         this._dropdowns = {
             options: { button: this._optionsButton, menu: optionsMenu },
-            more: { button: this._moreButton, menu: moreMenu },
         };
         this._layoutItems = { detailed: detailed, minimal: minimal };
-        this._moreControlsItem = controls;
-        this._moreCollapseItem = collapse;
-        this._moreCollapseSeparator = collapseSep;
-        collapseSep.visible = false;
-        collapse.button.visible = false;
+        this._ringLayoutItems = { row: ringRow, square: ringSquare };
 
         for (const name of Object.keys(this._dropdowns)) {
             const dropdown = this._dropdowns[name];
@@ -1120,7 +1139,6 @@ class CiNitroDesklet extends Desklet.Desklet {
         }
 
         this._optionsButton.connect("clicked", () => this._toggleDropdown("options"));
-        this._moreButton.connect("clicked", () => this._toggleDropdown("more"));
 
         // Close on an outside click, but never consume the event: Cinnamon
         // focus and other windows must stay fully usable while a menu is open.
@@ -1211,14 +1229,23 @@ class CiNitroDesklet extends Desklet.Desklet {
             _("Layout and desklet options")
         );
 
-        const more = this._makeMenuButton(_("MORE"));
-        this._moreButton = more.button;
-        this._moreLabel = more.label;
-        addInRow(headerRow, more.button, false);
-        this._moreTooltip = new Tooltips.Tooltip(
-            more.button,
-            _("Show controls or telemetry")
+        this._detailsLabel = makeLabel(this.expanded ? "LESS ▴" : "DETAILS ▾",
+            "utw-toggle-label");
+        this._detailsButton = new St.Button({
+            style_class: "utw-toggle utw-header-menu",
+            reactive: true,
+            can_focus: true,
+            track_hover: true,
+        });
+        if (typeof this._detailsButton.set_alignment === "function")
+            this._detailsButton.set_alignment(St.Align.MIDDLE, St.Align.MIDDLE);
+        this._detailsButton.add_actor(this._detailsLabel);
+        this._detailsButton.connect("clicked", () => this._toggleExpanded());
+        this._detailsTooltip = new Tooltips.Tooltip(
+            this._detailsButton,
+            _("Show or hide controls and telemetry")
         );
+        addInRow(headerRow, this._detailsButton, false);
 
         addFull(this._root, headerRow);
         this._buildMenus();
@@ -1230,74 +1257,98 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._ringCells = {};
         const asleep = this._gpuAsleepState();
         const compact = this._isCompactRings();
+        const layout = this._effectiveRingLayout();
         const width = this._layoutContentWidth();
-        this._ringSig = width + ":" + (compact ? "c" : "n") + ":" +
-            (asleep ? "s" : "a") + ":" + this._baseRingSize();
-
         const gap = this._ringGap();
-        const ringSize = this._baseRingSize();
-        const specs = asleep
-            ? [
-                { key: "cpu", title: "CPU", rgb: RGB.cpu },
-                { key: "ram", title: "RAM", rgb: RGB.ram },
-            ]
-            : [
-                { key: "cpu", title: "CPU", rgb: RGB.cpu },
-                { key: "gpu", title: "GPU", rgb: RGB.gpu },
-                { key: "ram", title: "RAM", rgb: RGB.ram },
-                { key: "vram", title: "VRAM", rgb: RGB.vram },
+        this._ringSig = width + ":" + (compact ? "c" : "n") + ":" +
+            (asleep ? "s" : "a") + ":" + layout + ":" + this._baseRingSize();
+
+        if (layout === "square")
+            this._minimalBody.add_style_class_name("utw-ring-grid-square");
+        else
+            this._minimalBody.remove_style_class_name("utw-ring-grid-square");
+
+        let ringSize = this._baseRingSize();
+        let rowSpecs;
+        if (layout === "square") {
+            rowSpecs = [
+                [
+                    { key: "cpu", title: "CPU", rgb: RGB.cpu },
+                    { key: "ram", title: "RAM", rgb: RGB.ram },
+                ],
+                [
+                    { key: "gpu", title: "GPU", rgb: RGB.gpu },
+                    { key: "vram", title: "VRAM", rgb: RGB.vram },
+                ],
             ];
-        const cellWidth = Math.max(60, Math.floor((width - gap * (specs.length - 1)) / specs.length));
-        const titleSize = Math.max(8, Math.min(11, Math.round(ringSize * 0.115)));
-        const valueSize = Math.max(11, Math.min(16, Math.round(ringSize * 0.16)));
-        const row = hbox(gap, "utw-ring-row");
-
-        for (const spec of specs) {
-            const cell = new St.Widget({
-                layout_manager: new Clutter.BinLayout(),
-                style_class: "utw-ring-cell",
-            });
-            cell.set_width(cellWidth);
-            cell.set_height(ringSize);
-
-            const ring = new St.Widget({
-                layout_manager: new Clutter.BinLayout(),
-                style_class: "utw-ring",
-            });
-            ring.set_size(ringSize, ringSize);
-            ring.x_align = Clutter.ActorAlign.CENTER;
-            ring.y_align = Clutter.ActorAlign.CENTER;
-
-            const area = new St.DrawingArea();
-            area.set_size(ringSize, ringSize);
-            const gauge = new RingGauge(area, spec.rgb);
-            ring.add_actor(area);
-
-            const labels = vbox(0, "utw-ring-labels");
-            labels.x_align = Clutter.ActorAlign.CENTER;
-            labels.y_align = Clutter.ActorAlign.CENTER;
-
-            const title = makeLabel(spec.title, "utw-ring-title");
-            title.style = "color: rgb(" + spec.rgb.join(",") + "); font-size: " + titleSize + "px;";
-            labels.add_actor(title);
-            const value = makeLabel("—", "utw-ring-value");
-            value.style = "font-size: " + valueSize + "px;";
-            labels.add_actor(value);
-            ring.add_actor(labels);
-
-            cell.add_actor(ring);
-            row.add_actor(cell);
-            this._ringCells[spec.key] = {
-                cell: cell,
-                area: area,
-                gauge: gauge,
-                title: title,
-                value: value,
-                valueSize: valueSize,
-            };
+        } else {
+            const specs = asleep
+                ? [
+                    { key: "cpu", title: "CPU", rgb: RGB.cpu },
+                    { key: "ram", title: "RAM", rgb: RGB.ram },
+                ]
+                : [
+                    { key: "cpu", title: "CPU", rgb: RGB.cpu },
+                    { key: "gpu", title: "GPU", rgb: RGB.gpu },
+                    { key: "ram", title: "RAM", rgb: RGB.ram },
+                    { key: "vram", title: "VRAM", rgb: RGB.vram },
+                ];
+            rowSpecs = [specs];
         }
 
-        addFull(this._minimalBody, row);
+        const cellsPerRow = rowSpecs[0].length;
+        const cellWidth = Math.max(60, Math.floor((width - gap * (cellsPerRow - 1)) / cellsPerRow));
+        const titleSize = Math.max(8, Math.min(14, Math.round(ringSize * 0.115)));
+        const valueSize = Math.max(11, Math.min(20, Math.round(ringSize * 0.16)));
+
+        for (const specs of rowSpecs) {
+            const row = hbox(gap, "utw-ring-row");
+            for (const spec of specs) {
+                const cell = new St.Widget({
+                    layout_manager: new Clutter.BinLayout(),
+                    style_class: "utw-ring-cell",
+                });
+                cell.set_width(cellWidth);
+                cell.set_height(ringSize);
+
+                const ring = new St.Widget({
+                    layout_manager: new Clutter.BinLayout(),
+                    style_class: "utw-ring",
+                });
+                ring.set_size(ringSize, ringSize);
+                ring.x_align = Clutter.ActorAlign.CENTER;
+                ring.y_align = Clutter.ActorAlign.CENTER;
+
+                const area = new St.DrawingArea();
+                area.set_size(ringSize, ringSize);
+                const gauge = new RingGauge(area, spec.rgb);
+                ring.add_actor(area);
+
+                const labels = vbox(0, "utw-ring-labels");
+                labels.x_align = Clutter.ActorAlign.CENTER;
+                labels.y_align = Clutter.ActorAlign.CENTER;
+
+                const title = makeLabel(spec.title, "utw-ring-title");
+                title.style = "color: rgb(" + spec.rgb.join(",") + "); font-size: " + titleSize + "px;";
+                labels.add_actor(title);
+                const value = makeLabel("—", "utw-ring-value");
+                value.style = "font-size: " + valueSize + "px;";
+                labels.add_actor(value);
+                ring.add_actor(labels);
+
+                cell.add_actor(ring);
+                row.add_actor(cell);
+                this._ringCells[spec.key] = {
+                    cell: cell,
+                    area: area,
+                    gauge: gauge,
+                    title: title,
+                    value: value,
+                    valueSize: valueSize,
+                };
+            }
+            addFull(this._minimalBody, row);
+        }
         this._applyAllRings();
     }
 
@@ -2105,9 +2156,6 @@ class CiNitroDesklet extends Desklet.Desklet {
                 }
             }
         }
-
-        if (this._moreControlsItem)
-            this._moreControlsItem.button.visible = available;
 
         if (wasAvailable !== available) {
             this._applyPageVisibility();

@@ -7,7 +7,7 @@
         "type": "checkbox",
         "default": false,
         "description": "Expanded view",
-        "tooltip": "Show the controls and telemetry panels. Use the MORE menu in the header to open them."
+        "tooltip": "Show the controls and telemetry panels. Use the DETAILS button in the header to open them."
     },
     "layout": {
         "type": "combobox",
@@ -18,6 +18,16 @@
         },
         "description": "Layout",
         "tooltip": "Detailed cards show sparklines and meters. Minimal rings show four load gauges without plots."
+    },
+    "ring_layout": {
+        "type": "combobox",
+        "default": "row",
+        "options": {
+            "Row (4 across)": "row",
+            "Square (2×2)": "square"
+        },
+        "description": "Minimal ring layout",
+        "tooltip": "Ring arrangement while collapsed in Minimal rings layout. Expanded details always use four rings in a row."
     },
     "refresh_interval": {
         "type": "spinbutton",
