@@ -201,15 +201,43 @@ CpuSampler.prototype.sample = function () {
     return { overall: overall, threads: threads };
 };
 
+function parseProcCpuInfoMhz(text) {
+    const re = /^cpu MHz\s*:\s*([0-9.]+)/gm;
+    let match;
+    let sumMhz = 0;
+    let count = 0;
+    while ((match = re.exec(String(text || ""))) !== null) {
+        const mhz = Number(match[1]);
+        if (isFinite(mhz) && mhz > 0) {
+            sumMhz += mhz;
+            count++;
+        }
+    }
+    return count > 0 ? (sumMhz / count) / 1000 : null;
+}
+
 function collectCpuFrequency() {
-    // Average current scaling frequency across online CPUs, in GHz.
+    return new CpuFrequencySampler().sample();
+}
+
+function CpuFrequencySampler() {
+    this._paths = null;
+}
+
+CpuFrequencySampler.prototype._discover = function () {
     const base = "/sys/devices/system/cpu";
     const cpus = listNames(base).filter(name => /^cpu\d+$/.test(name));
+    this._paths = cpus.map(cpu => base + "/" + cpu + "/cpufreq/scaling_cur_freq");
+};
+
+CpuFrequencySampler.prototype.sample = function () {
+    // The CPU directory layout is static; only the per-CPU frequency values
+    // need to be read on each tick.
+    if (!this._paths) this._discover();
     let sumKhz = 0;
     let count = 0;
-
-    for (const cpu of cpus) {
-        const khz = readInt(base + "/" + cpu + "/cpufreq/scaling_cur_freq");
+    for (const path of this._paths) {
+        const khz = readInt(path);
         if (khz !== null && khz > 0) {
             sumKhz += khz;
             count++;
@@ -218,20 +246,8 @@ function collectCpuFrequency() {
     if (count > 0) return (sumKhz / count) / 1e6;
 
     // Fallback for kernels without cpufreq sysfs.
-    const text = readText("/proc/cpuinfo") || "";
-    const re = /^cpu MHz\s*:\s*([0-9.]+)/gm;
-    let match;
-    let sumMhz = 0;
-    let mhzCount = 0;
-    while ((match = re.exec(text)) !== null) {
-        const mhz = Number(match[1]);
-        if (isFinite(mhz) && mhz > 0) {
-            sumMhz += mhz;
-            mhzCount++;
-        }
-    }
-    return mhzCount > 0 ? (sumMhz / mhzCount) / 1000 : null;
-}
+    return parseProcCpuInfoMhz(readText("/proc/cpuinfo") || "");
+};
 
 function parseCpuModel(text) {
     if (!text) return "CPU";
@@ -402,14 +418,17 @@ PowerSampler.prototype.sample = function (nowMs) {
 // ---------------------------------------------------------------------------
 // Temperature sensors (hwmon + thermal zones)
 // ---------------------------------------------------------------------------
-function readTempC(path) {
-    const raw = readText(path);
-    if (raw === null || raw === "") return null;
-    const value = Number(raw);
+function tempCFromText(raw) {
+    if (raw === null || raw === undefined || String(raw).trim() === "") return null;
+    const value = Number(String(raw).trim());
     if (!isFinite(value)) return null;
     const celsius = value / 1000;
     if (celsius < MIN_TEMP_C || celsius > MAX_TEMP_C) return null;
     return celsius;
+}
+
+function readTempC(path) {
+    return tempCFromText(readText(path));
 }
 
 function sensorSort(a, b) {
@@ -447,82 +466,150 @@ function sensorLabel(item) {
     return name;
 }
 
-function collectSensors() {
-    const items = [];
+// Sensor directory layouts, chip names and labels are static and expensive to
+// rediscover; cache them and only read live temperature inputs on each tick.
+function SensorSampler(io, options) {
+    this.io = io || {
+        read: function (path) { return readText(path); },
+        list: function (path) { return listNames(path); },
+    };
+    this.options = Object.assign({
+        hwmonPath: HWMON_PATH,
+        thermalPath: THERMAL_PATH,
+        rescanIntervalMs: 10000,
+    }, options || {});
+    this._layout = null;
+    this._discoveredAt = 0;
+}
+
+SensorSampler.prototype._read = function (path) {
+    const value = this.io.read(path);
+    if (value === null || value === undefined) return null;
+    return String(value).trim();
+};
+
+SensorSampler.prototype._discover = function () {
+    const metas = [];
 
     // --- hwmon -----------------------------------------------------------
-    const hwmons = listNames(HWMON_PATH)
+    const hwmons = this.io.list(this.options.hwmonPath)
         .filter(name => /^hwmon\d+$/.test(name))
         .sort(naturalCompare);
 
     for (const hwmon of hwmons) {
-        const dir = HWMON_PATH + "/" + hwmon;
-        const chip = readText(dir + "/name") || hwmon;
+        const dir = this.options.hwmonPath + "/" + hwmon;
+        const chip = this._read(dir + "/name") || hwmon;
         const group = HWMON_GROUP[chip] || "Other";
 
-        const tempFiles = listNames(dir)
+        const tempFiles = this.io.list(dir)
             .filter(name => /^temp\d+_input$/.test(name))
             .sort(naturalCompare);
 
         for (const file of tempFiles) {
             const match = /^temp(\d+)_input$/.exec(file);
             if (!match) continue;
-            const tempC = readTempC(dir + "/" + file);
-            if (tempC === null) continue;
 
             const num = match[1];
-            let label = readText(dir + "/temp" + num + "_label");
+            let label = this._read(dir + "/temp" + num + "_label");
             if (!label && group === "Acer") label = ACER_HWMON_LABELS["temp" + num];
             if (!label) label = DEFAULT_LABELS[chip] || ("temp" + num);
             const name = group === "Other" ? (chip + ": " + label) : label;
 
-            items.push({
+            metas.push({
                 key: "hwmon:" + hwmon + ":" + num,
                 group: group,
                 name: name,
                 chip: chip,
-                tempC: tempC,
+                label: label,
+                tempPath: dir + "/" + file,
             });
         }
     }
 
     // --- thermal zones ---------------------------------------------------
     const zoneCounts = {};
-    const zones = listNames(THERMAL_PATH)
+    const zones = this.io.list(this.options.thermalPath)
         .filter(name => /^thermal_zone\d+$/.test(name))
         .sort(naturalCompare);
 
     for (const zone of zones) {
-        const dir = THERMAL_PATH + "/" + zone;
-        const type = readText(dir + "/type");
+        const dir = this.options.thermalPath + "/" + zone;
+        const type = this._read(dir + "/type");
         if (!type || SKIP_THERMAL[type]) continue;
-
-        const tempC = readTempC(dir + "/temp");
-        if (tempC === null) continue;
 
         zoneCounts[type] = (zoneCounts[type] || 0) + 1;
         const name = zoneCounts[type] === 1 ? type : type + " #" + zoneCounts[type];
 
-        items.push({
+        metas.push({
             key: "thermal:" + zone,
             group: "Thermal zones",
             name: name,
             chip: zone,
-            tempC: tempC,
+            label: name,
+            tempPath: dir + "/temp",
         });
     }
 
-    items.sort(sensorSort);
-
+    metas.sort(sensorSort);
     const seen = {};
-    for (const item of items) {
-        const groupName = item.group + "|" + item.name;
+    for (const meta of metas) {
+        const groupName = meta.group + "|" + meta.name;
         seen[groupName] = (seen[groupName] || 0) + 1;
-        if (seen[groupName] > 1) item.name += " #" + seen[groupName];
-        item.label = sensorLabel(item);
+        if (seen[groupName] > 1) meta.name += " #" + seen[groupName];
+        meta.label = sensorLabel(meta);
     }
+    return metas;
+};
 
+SensorSampler.prototype._ensureLayout = function (nowMs) {
+    const now = (typeof nowMs === "number" && isFinite(nowMs)) ? nowMs : Date.now();
+    if (!this._layout ||
+        now - this._discoveredAt >= Math.max(0, Number(this.options.rescanIntervalMs) || 0)) {
+        this._layout = this._discover();
+        this._discoveredAt = now;
+    }
+    return this._layout;
+};
+
+SensorSampler.prototype._readItem = function (meta) {
+    const tempC = tempCFromText(this.io.read(meta.tempPath));
+    if (tempC === null) return null;
+    return {
+        key: meta.key,
+        group: meta.group,
+        name: meta.name,
+        chip: meta.chip,
+        tempC: tempC,
+        label: meta.label,
+    };
+};
+
+SensorSampler.prototype.sample = function (nowMs) {
+    const items = [];
+    for (const meta of this._ensureLayout(nowMs)) {
+        const item = this._readItem(meta);
+        if (item) items.push(item);
+    }
     return items;
+};
+
+// Used when only the CPU card/ring temperature is visible: read the package
+// sensor (or CPU cores as fallback) instead of every hwmon/thermal sensor.
+SensorSampler.prototype.sampleCpu = function (nowMs) {
+    const layout = this._ensureLayout(nowMs);
+    const cpu = layout.filter(meta => meta.group === "CPU");
+    const packages = cpu.filter(meta => /^package/i.test(meta.name));
+    const pool = packages.length ? packages : cpu;
+    const items = [];
+    for (const meta of pool) {
+        const item = this._readItem(meta);
+        if (item) items.push(item);
+    }
+    return items;
+};
+
+function collectSensors() {
+    return new SensorSampler().sample();
 }
 
 // Hottest package reading if package sensors exist, otherwise the hottest CPU sensor.
@@ -619,10 +706,44 @@ function parseNvidiaCsv(text) {
     return rows;
 }
 
-function GpuPoller(command) {
+function findNvidiaRuntimeStatusPath(devicesPath, readFn, listFn) {
+    const base = devicesPath || "/sys/bus/pci/devices";
+    const read = readFn || readText;
+    const list = listFn || listNames;
+    const names = list(base).filter(name => /^[0-9a-fA-F:.]+$/.test(name)).sort(naturalCompare);
+    for (const name of names) {
+        const dir = base + "/" + name;
+        const vendor = String(read(dir + "/vendor") || "").trim().toLowerCase();
+        if (vendor !== "0x10de") continue;
+        const cls = String(read(dir + "/class") || "").trim().toLowerCase();
+        if (!cls.startsWith("0x03")) continue;
+        const statusPath = dir + "/power/runtime_status";
+        if (read(statusPath) !== null) return statusPath;
+    }
+    return null;
+}
+
+function GpuPoller(command, options) {
     this._busy = false;
     this._command = command || "nvidia-smi";
+    this.options = options || {};
+    this._read = this.options.read || readText;
+    this._runtimeStatusPath = Object.prototype.hasOwnProperty.call(this.options, "runtimeStatusPath")
+        ? this.options.runtimeStatusPath
+        : undefined;
 }
+
+GpuPoller.prototype.runtimeState = function () {
+    if (this._runtimeStatusPath === undefined)
+        this._runtimeStatusPath = findNvidiaRuntimeStatusPath();
+    if (!this._runtimeStatusPath) return "unknown";
+    const raw = this._read(this._runtimeStatusPath);
+    if (raw === null || raw === undefined || String(raw).trim() === "") return "unknown";
+    const state = String(raw).trim().toLowerCase();
+    if (state === "suspended" || state === "suspending") return "suspended";
+    if (state === "active" || state === "resuming") return "active";
+    return "unknown";
+};
 
 GpuPoller.prototype.poll = function (callback) {
     if (this._busy) return false;
@@ -861,6 +982,8 @@ function AcerProvider(io, options) {
     }, options || {});
     this._controlDir = null;
     this._power = null;
+    this._fanHwmonDir = null;
+    this._fanHwmonCheckedAt = 0;
 }
 
 AcerProvider.prototype._read = function (path) {
@@ -926,10 +1049,20 @@ AcerProvider.prototype._discoverPower = function () {
     return this._power;
 };
 
-AcerProvider.prototype._readFanRpm = function () {
+AcerProvider.prototype._findFanHwmonDir = function () {
     const hwmonPath = this.options.hwmonPath;
-    if (!hwmonPath) return [null, null];
+    if (!hwmonPath) return null;
+    if (this._fanHwmonDir && this.io.exists(this._fanHwmonDir))
+        return this._fanHwmonDir;
 
+    const now = Date.now();
+    if (!this._fanHwmonDir && this._fanHwmonCheckedAt &&
+        now - this._fanHwmonCheckedAt < 10000) {
+        return null;
+    }
+
+    this._fanHwmonDir = null;
+    this._fanHwmonCheckedAt = now;
     const names = this.io.list(hwmonPath)
         .filter(name => /^hwmon\d+$/.test(name))
         .sort(naturalCompare);
@@ -942,14 +1075,24 @@ AcerProvider.prototype._readFanRpm = function () {
         if (fan1 === null && fan2 === null) continue;
 
         const chip = this._read(dir + "/name") || "";
-        const entry = [fan1, fan2];
-        if (/acer|linuwu/i.test(chip)) return entry;
-        if (!fallback) fallback = entry;
+        if (/acer|linuwu/i.test(chip)) {
+            this._fanHwmonDir = dir;
+            return dir;
+        }
+        if (!fallback) fallback = dir;
     }
-    return fallback || [null, null];
+    this._fanHwmonDir = fallback;
+    return fallback;
 };
 
-AcerProvider.prototype.readState = function () {
+AcerProvider.prototype._readFanRpm = function () {
+    const dir = this._findFanHwmonDir();
+    if (!dir) return [null, null];
+    return [this._readInt(dir + "/fan1_input"), this._readInt(dir + "/fan2_input")];
+};
+
+AcerProvider.prototype.readState = function (includeControls) {
+    const full = includeControls !== false;
     const choicesText = this._read(this.options.platformProfileChoices);
     const choices = choicesText ? choicesText.split(/\s+/).filter(Boolean) : [];
 
@@ -959,30 +1102,37 @@ AcerProvider.prototype.readState = function () {
     const power = this._discoverPower();
     const acValue = power.acOnline ? this._readInt(power.acOnline) : null;
     const onAc = acValue === null ? null : acValue > 0;
-    const rawPct = power.batteryCapacity ? this._readInt(power.batteryCapacity) : null;
-    const batteryPct = rawPct === null ? null : clamp(rawPct, 0, 100);
-    const batteryStatus = power.batteryStatus ? this._read(power.batteryStatus) : null;
+    let batteryPct = null;
+    let batteryStatus = null;
+    if (full) {
+        const rawPct = power.batteryCapacity ? this._readInt(power.batteryCapacity) : null;
+        batteryPct = rawPct === null ? null : clamp(rawPct, 0, 100);
+        batteryStatus = power.batteryStatus ? this._read(power.batteryStatus) : null;
+    }
 
     const controlDir = this._discoverControlDir();
     let fanSpeed = null;
     let batteryLimiter = null;
     let backlightTimeout = null;
-    if (controlDir) {
+    if (full && controlDir) {
         fanSpeed = parseFanSpeed(this._read(controlDir + "/fan_speed"));
         batteryLimiter = this._readBool(controlDir + "/battery_limiter");
         backlightTimeout = this._readBool(controlDir + "/backlight_timeout");
     }
 
-    const fanRpm = this._readFanRpm();
+    const fanRpm = full ? this._readFanRpm() : [null, null];
     const hasKnownProfile = choices.some(id => acerProfileInfo(id) !== null);
-    const available = !!(
-        hasKnownProfile ||
-        fanSpeed !== null ||
-        batteryLimiter !== null ||
-        backlightTimeout !== null ||
-        fanRpm[0] !== null ||
-        fanRpm[1] !== null
-    );
+    let hasControl = false;
+    if (controlDir) {
+        for (const file of ["fan_speed", "battery_limiter", "backlight_timeout"]) {
+            if (this.io.exists(controlDir + "/" + file)) {
+                hasControl = true;
+                break;
+            }
+        }
+    }
+    const hasFan = !!this._findFanHwmonDir();
+    const available = !!(hasKnownProfile || hasControl || hasFan);
 
     return {
         available: available,
@@ -1064,26 +1214,36 @@ AcerProvider.prototype._writeControl = function (path, value) {
 function TelemetryCollector() {
     this.cpu = new CpuSampler();
     this.cpuModel = parseCpuModel(readText("/proc/cpuinfo") || "");
+    this.freq = new CpuFrequencySampler();
+    this.sensors = new SensorSampler();
     this.gpuPoller = new GpuPoller();
     this.acer = new AcerProvider();
     this.power = new PowerSampler();
 }
 
-TelemetryCollector.prototype.snapshot = function () {
+TelemetryCollector.prototype.snapshot = function (options) {
+    const opts = options || {};
+    const fullSensors = opts.fullSensors !== false;
+    const includeFreq = opts.includeFreq !== false;
+    const includeControls = opts.includeControls !== false;
     return {
         timestamp: Date.now(),
         cpuModel: this.cpuModel,
         cpu: this.cpu.sample(),
-        freqGhz: collectCpuFrequency(),
+        freqGhz: includeFreq ? this.freq.sample() : null,
         memory: collectMemory(),
         power: this.power.sample(),
-        sensors: collectSensors(),
-        acer: this.acer.readState(),
+        sensors: fullSensors ? this.sensors.sample() : this.sensors.sampleCpu(),
+        acer: this.acer.readState(includeControls),
     };
 };
 
 TelemetryCollector.prototype.pollGpu = function (callback) {
     return this.gpuPoller.poll(callback);
+};
+
+TelemetryCollector.prototype.gpuRuntimeState = function () {
+    return this.gpuPoller.runtimeState();
 };
 
 function cToF(celsius) {

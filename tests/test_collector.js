@@ -292,6 +292,48 @@ if (liveGpu.gpus.length) {
 }
 
 // ---------------------------------------------------------------------------
+section("GPU runtime power state");
+// ---------------------------------------------------------------------------
+const fakePciFiles = {
+    "/fake/pci/0000:00:02.0/vendor": "0x8086\n",
+    "/fake/pci/0000:00:02.0/class": "0x030000\n",
+    "/fake/pci/0000:00:02.0/power/runtime_status": "active\n",
+    "/fake/pci/0000:01:00.0/vendor": "0x10de\n",
+    "/fake/pci/0000:01:00.0/class": "0x030000\n",
+    "/fake/pci/0000:01:00.0/power/runtime_status": "suspended\n",
+    "/fake/pci/0000:01:00.1/vendor": "0x10de\n",
+    "/fake/pci/0000:01:00.1/class": "0x040300\n",
+};
+const fakePciRead = path => Object.prototype.hasOwnProperty.call(fakePciFiles, path)
+    ? fakePciFiles[path] : null;
+const fakePciList = path => path === "/fake/pci"
+    ? ["0000:00:02.0", "0000:01:00.0", "0000:01:00.1"] : [];
+checkEqual(
+    C.findNvidiaRuntimeStatusPath("/fake/pci", fakePciRead, fakePciList),
+    "/fake/pci/0000:01:00.0/power/runtime_status",
+    "runtime-status discovery picks the NVIDIA display function"
+);
+const suspendedStatePoller = new C.GpuPoller("/bin/true", {
+    runtimeStatusPath: "/fake/status",
+    read: () => "suspended\n",
+});
+checkEqual(suspendedStatePoller.runtimeState(), "suspended", "suspended dGPU state detected");
+const activeStatePoller = new C.GpuPoller("/bin/true", {
+    runtimeStatusPath: "/fake/status",
+    read: () => "active\n",
+});
+checkEqual(activeStatePoller.runtimeState(), "active", "active dGPU state detected");
+const resumingStatePoller = new C.GpuPoller("/bin/true", {
+    runtimeStatusPath: "/fake/status",
+    read: () => "resuming\n",
+});
+checkEqual(resumingStatePoller.runtimeState(), "active", "resuming dGPU treated as active");
+const unknownStatePoller = new C.GpuPoller("/bin/true", {
+    runtimeStatusPath: null,
+});
+checkEqual(unknownStatePoller.runtimeState(), "unknown", "missing runtime status is unknown");
+
+// ---------------------------------------------------------------------------
 section("Sensor selection");
 // ---------------------------------------------------------------------------
 const syntheticSensors = [
@@ -655,6 +697,89 @@ const emptyState = emptyAcer.readState();
 checkEqual(emptyState.available, false, "missing controls report unavailable");
 checkEqual(emptyState.profile, null, "missing profile is null");
 checkEqual(emptyState.fanRpm[0], null, "missing fan RPM is null");
+
+// ---------------------------------------------------------------------------
+section("Discovery caching");
+// ---------------------------------------------------------------------------
+const sensorFiles = {
+    "/sensors/hwmon/hwmon0/name": "coretemp\n",
+    "/sensors/hwmon/hwmon0/temp1_input": "45000\n",
+    "/sensors/hwmon/hwmon0/temp1_label": "Package id 0\n",
+    "/sensors/thermal/thermal_zone0/type": "TCPU\n",
+    "/sensors/thermal/thermal_zone0/temp": "30000\n",
+};
+let sensorLists = 0;
+let sensorReads = 0;
+const sensorIo = {
+    list(path) {
+        sensorLists++;
+        const prefix = path + "/";
+        const names = new Set();
+        for (const key of Object.keys(sensorFiles)) {
+            if (!key.startsWith(prefix)) continue;
+            const name = key.slice(prefix.length).split("/")[0];
+            if (name) names.add(name);
+        }
+        return Array.from(names);
+    },
+    read(path) {
+        sensorReads++;
+        return Object.prototype.hasOwnProperty.call(sensorFiles, path) ? sensorFiles[path] : null;
+    },
+};
+const sensorSampler = new C.SensorSampler(sensorIo, {
+    hwmonPath: "/sensors/hwmon",
+    thermalPath: "/sensors/thermal",
+    rescanIntervalMs: 10000,
+});
+const sensorFirst = sensorSampler.sample(1000);
+const listsAfterFirst = sensorLists;
+const readsAfterFirst = sensorReads;
+checkEqual(sensorFirst.length, 2, "cached sensor sampler finds hwmon and thermal zone");
+sensorFiles["/sensors/hwmon/hwmon0/temp1_input"] = "46000\n";
+const sensorSecond = sensorSampler.sample(2000);
+checkEqual(sensorLists, listsAfterFirst, "sensor layout is not re-listed on cached samples");
+check(sensorReads - readsAfterFirst <= 2, "cached sample only reads temperature inputs");
+checkEqual(sensorSecond.find(item => item.key === "hwmon:hwmon0:1").tempC, 46,
+           "cached sensor sampler reads updated temperature");
+sensorFiles["/sensors/hwmon/hwmon0/temp2_input"] = "40000\n";
+const sensorRescan = sensorSampler.sample(12000);
+check(sensorLists > listsAfterFirst, "sensor layout refreshes after rescan interval");
+checkEqual(sensorRescan.length, 3, "rescan picks up a new sensor");
+const readsBeforeCpuOnly = sensorReads;
+const cpuOnlySensors = sensorSampler.sampleCpu(13000);
+checkEqual(cpuOnlySensors.length, 1, "CPU-only sample reads package sensor only");
+checkEqual(cpuOnlySensors[0].tempC, 46, "CPU-only sample returns package temperature");
+checkEqual(sensorReads - readsBeforeCpuOnly, 1, "CPU-only sample performs one temperature read");
+
+const fanFake = makeFakeAcer();
+let hwmonLists = 0;
+const fanIo = Object.assign({}, fanFake.io, {
+    list(path) {
+        if (path === "/fake/hwmon") hwmonLists++;
+        return fanFake.io.list(path);
+    },
+});
+const fanProvider = new C.AcerProvider(fanIo, {
+    platformProfile: "/fake/platform_profile",
+    platformProfileChoices: "/fake/platform_profile_choices",
+    acOnline: "/fake/ac/online",
+    batteryCapacity: "/fake/bat/capacity",
+    batteryStatus: "/fake/bat/status",
+    powerSupplyPath: null,
+    acerBases: ["/fake/acer"],
+    hwmonPath: "/fake/hwmon",
+});
+const fanFirst = fanProvider.readState();
+const fanSecond = fanProvider.readState();
+checkEqual(hwmonLists, 1, "fan hwmon directory is discovered once");
+checkEqual(fanFirst.fanRpm[0], 2450, "cached fan RPM first read");
+checkEqual(fanSecond.fanRpm[1], 2300, "cached fan RPM second read");
+const lightAcer = fanProvider.readState(false);
+check(lightAcer.available, "light Acer state reports availability");
+checkEqual(lightAcer.profile, "balanced", "light Acer state still reads profile");
+checkEqual(lightAcer.fanRpm[0], null, "light Acer state skips fan RPM reads");
+checkEqual(lightAcer.batteryLimiter, null, "light Acer state skips control reads");
 
 // ---------------------------------------------------------------------------
 section("Real system integration");

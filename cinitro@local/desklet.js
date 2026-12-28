@@ -510,6 +510,11 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._lastGpu = null;
         this._lastPower = null;
         this._lastErrorAt = 0;
+        this._lastGpuPollAt = 0;
+        this._gpuSuspended = false;
+        this._gpuUnavailableUntil = 0;
+        this._gpuIdleStreak = 0;
+        this._gpuIdleBackoffUntil = 0;
         this._threadCells = [];
         this._threadSig = null;
         this._sensorCells = [];
@@ -545,6 +550,11 @@ class CiNitroDesklet extends Desklet.Desklet {
 
         this._bindSettings();
         this._collector = new Collector.TelemetryCollector();
+        try {
+            this._gpuSuspended = this._collector.gpuRuntimeState() === "suspended";
+        } catch (e) {
+            this._gpuSuspended = false;
+        }
 
         this._buildUi();
         this.setHeader(_("CiNitro"));
@@ -610,6 +620,56 @@ class CiNitroDesklet extends Desklet.Desklet {
         return Math.max(250, Math.round(interval * 1000));
     }
 
+    _gpuPollDelayMs() {
+        const base = this._refreshDelayMs();
+        if (this.expanded) return base;
+        if (this.layoutMode === "minimal") return Math.max(4000, base * 4);
+        return Math.max(2000, base * 2);
+    }
+
+    _showDetailsPage() {
+        if (!this.expanded) return false;
+        return this._acerAvailable !== true || this._activeTab === "details";
+    }
+
+    _showControlsPage() {
+        return !!(this.expanded && this._acerAvailable === true &&
+                  this._activeTab === "controls");
+    }
+
+    _setText(label, text) {
+        if (!label) return;
+        if (label._cnText === text) return;
+        label._cnText = text;
+        label.set_text(text);
+    }
+
+    _setStyle(label, style) {
+        if (!label) return;
+        if (label._cnStyle === style) return;
+        label._cnStyle = style;
+        label.style = style;
+    }
+
+    _snapshotOptions() {
+        return {
+            fullSensors: this._showDetailsPage(),
+            includeFreq: this.layoutMode === "detailed",
+            includeControls: this._showControlsPage(),
+        };
+    }
+
+    _refreshVisibleFromCache() {
+        if (this._lastSnapshot) {
+            try {
+                this._applySnapshot(this._collector.snapshot(this._snapshotOptions()), false);
+            } catch (e) {
+                this._applySnapshot(this._lastSnapshot, false);
+            }
+        }
+        if (this._lastGpu) this._applyGpu(this._lastGpu.gpus, this._lastGpu.error, false);
+    }
+
     _applyRootStyle() {
         const width = this._currentWidth();
         const alpha = (this._currentOpacity() / 100).toFixed(2);
@@ -671,6 +731,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         }
 
         this._applyRingLayout();
+        this._refreshVisibleFromCache();
         if (minimal) {
             this._applyAllRings();
             this._queueRepaintIdle();
@@ -682,6 +743,9 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._applyRootStyle();
         const sig = String(this._currentWidth());
         if (sig !== this._ringSig) this._buildMinimalRings();
+        this._lastGpuPollAt = 0;
+        this._gpuIdleStreak = 0;
+        this._gpuIdleBackoffUntil = 0;
         this._root.queue_relayout();
         this.actor.queue_relayout();
     }
@@ -714,6 +778,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         if (this._moreCollapseSeparator) this._moreCollapseSeparator.visible = expanded;
         this._applyPageVisibility();
         this._applyRingLayout();
+        this._refreshVisibleFromCache();
         this._queueRepaintIdle();
     }
 
@@ -748,6 +813,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         if (this._activeTab === tab) return;
         this._activeTab = tab;
         this._applyPageVisibility();
+        this._refreshVisibleFromCache();
         this._queueRepaintIdle();
         this._root.queue_relayout();
         this.actor.queue_relayout();
@@ -1056,8 +1122,9 @@ class CiNitroDesklet extends Desklet.Desklet {
         const data = this._minimalData[key];
         if (!cell || !data) return;
         cell.gauge.setValue(data.pct);
-        cell.value.set_text(data.text);
-        cell.value.style = "color: " + data.color + "; font-size: " + cell.valueSize + "px;";
+        this._setText(cell.value, data.text);
+        this._setStyle(cell.value, "color: " + data.color +
+            "; font-size: " + cell.valueSize + "px;");
     }
 
     _applyAllRings() {
@@ -1421,7 +1488,7 @@ class CiNitroDesklet extends Desklet.Desklet {
             const cell = this._powerCells[key];
             cell.cell.visible = hasValue;
             if (hasValue) {
-                cell.value.set_text(Collector.formatWatts(value));
+                this._setText(cell.value, Collector.formatWatts(value));
                 visibleCount++;
             }
         }
@@ -1476,23 +1543,69 @@ class CiNitroDesklet extends Desklet.Desklet {
     _tick() {
         if (this._destroyed) return;
         try {
-            const snapshot = this._collector.snapshot();
+            const snapshot = this._collector.snapshot(this._snapshotOptions());
             this._applySnapshot(snapshot, true);
         } catch (e) {
             this._logError("sampling failed", e);
         }
 
+        const now = Date.now();
+        let gpuState = "unknown";
         try {
-            this._collector.pollGpu((gpus, error) => {
-                if (this._destroyed) return;
-                try {
-                    this._applyGpu(gpus, error, true);
-                } catch (e) {
-                    this._logError("GPU update failed", e);
-                }
-            });
+            gpuState = this._collector.gpuRuntimeState();
         } catch (e) {
-            this._logError("GPU polling failed", e);
+            gpuState = "unknown";
+        }
+
+        if (gpuState === "suspended") {
+            // Do not spawn nvidia-smi while the dGPU is runtime-suspended:
+            // polling would wake it and keep it from sleeping again.
+            this._lastGpuPollAt = now;
+            this._gpuIdleStreak = 0;
+            this._gpuIdleBackoffUntil = 0;
+            if (!this._gpuSuspended || !this._lastGpu || this._lastGpu.error !== "suspended") {
+                this._gpuSuspended = true;
+                try {
+                    this._applyGpu([], "suspended", false);
+                } catch (e) {
+                    this._logError("GPU sleep update failed", e);
+                }
+            }
+        } else {
+            if (this._gpuSuspended) {
+                this._gpuSuspended = false;
+                this._lastGpuPollAt = 0;
+            }
+            if (now >= this._gpuUnavailableUntil &&
+                now >= this._gpuIdleBackoffUntil &&
+                now - this._lastGpuPollAt >= this._gpuPollDelayMs()) {
+                try {
+                    const started = this._collector.pollGpu((gpus, error) => {
+                        if (this._destroyed) return;
+                        this._lastGpuPollAt = Date.now();
+                        if (error === "unavailable" || error === "no-gpu")
+                            this._gpuUnavailableUntil = Date.now() + 30000;
+                        if (gpus && gpus.length) {
+                            const gpu = gpus[0];
+                            const idle = (gpu.load === null || gpu.load <= 1) &&
+                                (gpu.memUtil === null || gpu.memUtil <= 1);
+                            this._gpuIdleStreak = idle ? this._gpuIdleStreak + 1 : 0;
+                            if (this._gpuIdleStreak >= 2)
+                                this._gpuIdleBackoffUntil = Date.now() + 20000;
+                        } else {
+                            this._gpuIdleStreak = 0;
+                        }
+                        try {
+                            this._applyGpu(gpus, error, true);
+                        } catch (e) {
+                            this._logError("GPU update failed", e);
+                        }
+                    });
+                    if (started) this._lastGpuPollAt = now;
+                } catch (e) {
+                    this._logError("GPU polling failed", e);
+                }
+            }
         }
 
         this._scheduleNext(this._refreshDelayMs());
@@ -1515,42 +1628,50 @@ class CiNitroDesklet extends Desklet.Desklet {
         const sensors = snapshot.sensors || [];
         const memory = snapshot.memory || {};
         const unit = this.tempUnit;
+        const detailed = this.layoutMode === "detailed";
+        const detailsVisible = this._showDetailsPage();
+        const minimal = this.layoutMode === "minimal";
 
         // --- CPU -----------------------------------------------------------
-        this._cpuModel.set_text(truncateText(snapshot.cpuModel || "CPU", 20));
-        this._cpuLoad.set_text(Collector.formatPercent(cpu.overall, 0));
-        if (recordHistory && cpu.overall !== null && cpu.overall !== undefined)
-            this._cpuSpark.push(cpu.overall);
-
         const cpuTemp = Collector.pickCpuTemp(sensors);
         const cpuTempColor = Collector.temperatureColor(cpuTemp);
         const cpuTempText = Collector.formatTemperature(cpuTemp, unit);
-        this._cpuTemp.set_text(cpuTempText);
-        this._cpuTemp.style = "color: " + cpuTempColor + ";";
         this._minimalData.cpu = {
             pct: cpu.overall,
             text: cpuTempText,
             color: cpuTempColor,
         };
-        this._applyRing("cpu");
+        if (minimal) this._applyRing("cpu");
 
-        const freqText = (snapshot.freqGhz !== null && snapshot.freqGhz !== undefined)
-            ? snapshot.freqGhz.toFixed(2) + " GHz"
-            : "— GHz";
-        const threadCount = threads.length;
-        const threadText = threadCount > 0
-            ? threadCount + (threadCount === 1 ? " thread" : " threads")
-            : "— threads";
-        this._cpuFoot.set_text(freqText + " · " + threadText);
+        if (detailed) {
+            this._setText(this._cpuModel, truncateText(snapshot.cpuModel || "CPU", 20));
+            this._setText(this._cpuLoad, Collector.formatPercent(cpu.overall, 0));
+            if (recordHistory && cpu.overall !== null && cpu.overall !== undefined)
+                this._cpuSpark.push(cpu.overall);
 
-        // CPU threads.
-        const cols = this._gridColumns();
-        const threadSig = cols + ":" + this._currentWidth() + ":" + threads.map(t => t.index).join(",");
-        if (threadSig !== this._threadSig) {
-            this._threadSig = threadSig;
-            this._buildThreadGrid(threads, cols);
+            this._setText(this._cpuTemp, cpuTempText);
+            this._setStyle(this._cpuTemp, "color: " + cpuTempColor + ";");
+
+            const freqText = (snapshot.freqGhz !== null && snapshot.freqGhz !== undefined)
+                ? snapshot.freqGhz.toFixed(2) + " GHz"
+                : "— GHz";
+            const threadCount = threads.length;
+            const threadText = threadCount > 0
+                ? threadCount + (threadCount === 1 ? " thread" : " threads")
+                : "— threads";
+            this._setText(this._cpuFoot, freqText + " · " + threadText);
         }
-        this._updateThreadCells(threads);
+
+        // CPU threads (Telemetry tab only).
+        if (detailsVisible) {
+            const cols = this._gridColumns();
+            const threadSig = cols + ":" + this._currentWidth() + ":" + threads.map(t => t.index).join(",");
+            if (threadSig !== this._threadSig) {
+                this._threadSig = threadSig;
+                this._buildThreadGrid(threads, cols);
+            }
+            this._updateThreadCells(threads);
+        }
 
         // --- RAM / swap ----------------------------------------------------
         const memTotal = memory.totalMiB;
@@ -1559,63 +1680,72 @@ class CiNitroDesklet extends Desklet.Desklet {
         if (memTotal !== null && memTotal !== undefined && memTotal > 0 &&
             memUsed !== null && memUsed !== undefined) {
             ramUsedText = Collector.formatGB(memUsed) + " GB";
-            this._ramSub.set_text(Collector.formatGB(memUsed) + " / " +
-                                  Collector.formatGB(memTotal) + " GB");
-        } else {
-            this._ramSub.set_text("— / — GB");
+            if (detailed) {
+                this._setText(this._ramSub, Collector.formatGB(memUsed) + " / " +
+                              Collector.formatGB(memTotal) + " GB");
+            }
+        } else if (detailed) {
+            this._setText(this._ramSub, "— / — GB");
         }
 
-        this._ramLoad.set_text(Collector.formatPercent(memory.pct, 1));
-        // Keep normal RAM values off-white; warm colours only at high usage.
-        let ramColor = COLOR_TEXT;
-        if (memory.pct !== null && memory.pct !== undefined) {
-            if (memory.pct >= 92) ramColor = COLOR_DANGER;
-            else if (memory.pct >= 80) ramColor = COLOR_WARNING;
-        }
-        this._ramLoad.style = "color: " + ramColor + ";";
         this._minimalData.ram = {
             pct: memory.pct,
             text: ramUsedText,
             color: this._memoryTextColor(memory.pct),
         };
-        this._applyRing("ram");
+        if (minimal) this._applyRing("ram");
 
-        if (recordHistory && memory.pct !== null && memory.pct !== undefined)
-            this._ramSpark.push(memory.pct);
+        if (detailed) {
+            this._setText(this._ramLoad, Collector.formatPercent(memory.pct, 1));
+            // Keep normal RAM values off-white; warm colours only at high usage.
+            let ramColor = COLOR_TEXT;
+            if (memory.pct !== null && memory.pct !== undefined) {
+                if (memory.pct >= 92) ramColor = COLOR_DANGER;
+                else if (memory.pct >= 80) ramColor = COLOR_WARNING;
+            }
+            this._setStyle(this._ramLoad, "color: " + ramColor + ";");
 
-        const extraParts = [];
-        if (memory.availableMiB !== null && memory.availableMiB !== undefined)
-            extraParts.push(_("Available") + " " + Collector.formatGB(memory.availableMiB) + " GB");
-        if (memory.swapTotalMiB !== null && memory.swapTotalMiB !== undefined) {
-            if (memory.swapTotalMiB > 0) {
-                extraParts.push("Swap " + Collector.formatGB(memory.swapUsedMiB || 0) +
-                    " / " + Collector.formatGB(memory.swapTotalMiB) + " GB");
-            } else {
-                extraParts.push("Swap " + _("not configured"));
+            if (recordHistory && memory.pct !== null && memory.pct !== undefined)
+                this._ramSpark.push(memory.pct);
+
+            if (this.expanded) {
+                const extraParts = [];
+                if (memory.availableMiB !== null && memory.availableMiB !== undefined)
+                    extraParts.push(_("Available") + " " + Collector.formatGB(memory.availableMiB) + " GB");
+                if (memory.swapTotalMiB !== null && memory.swapTotalMiB !== undefined) {
+                    if (memory.swapTotalMiB > 0) {
+                        extraParts.push("Swap " + Collector.formatGB(memory.swapUsedMiB || 0) +
+                            " / " + Collector.formatGB(memory.swapTotalMiB) + " GB");
+                    } else {
+                        extraParts.push("Swap " + _("not configured"));
+                    }
+                }
+                this._setText(this._ramExtra, extraParts.join("  ·  "));
             }
         }
-        this._ramExtra.set_text(extraParts.join("  ·  "));
 
         // --- temperature sensors -------------------------------------------
-        const sensorSig = this._gridColumns() + ":" + this._currentWidth() + ":" + sensors.map(s => s.key).join("|");
-        if (sensorSig !== this._sensorSig) {
-            this._sensorSig = sensorSig;
-            this._buildSensorGrid(sensors, this._gridColumns());
-        }
-        this._updateSensorCells(sensors);
+        if (detailsVisible) {
+            const sensorSig = this._gridColumns() + ":" + this._currentWidth() + ":" + sensors.map(s => s.key).join("|");
+            if (sensorSig !== this._sensorSig) {
+                this._sensorSig = sensorSig;
+                this._buildSensorGrid(sensors, this._gridColumns());
+            }
+            this._updateSensorCells(sensors);
 
-        const sensorCount = sensors.length;
-        this._sensorsMeta.set_text(sensorCount > 0
-            ? sensorCount + (sensorCount === 1 ? " sensor" : " sensors")
-            : "");
-        if (sensorCount === 0) {
-            this._emptySensors.set_text(_("No temperature sensors found."));
-            this._emptySensors.visible = true;
-        } else {
-            this._emptySensors.visible = false;
+            const sensorCount = sensors.length;
+            this._setText(this._sensorsMeta, sensorCount > 0
+                ? sensorCount + (sensorCount === 1 ? " sensor" : " sensors")
+                : "");
+            if (sensorCount === 0) {
+                this._setText(this._emptySensors, _("No temperature sensors found."));
+                this._emptySensors.visible = true;
+            } else {
+                this._emptySensors.visible = false;
+            }
         }
 
-        this._renderPowerSection();
+        if (detailsVisible) this._renderPowerSection();
         this._applyAcerState(snapshot.acer || null);
     }
 
@@ -1637,15 +1767,15 @@ class CiNitroDesklet extends Desklet.Desklet {
         const g = rgb[1];
         const b = rgb[2];
         if (active) {
-            ref.button.style = "background-color: rgba(" + r + ", " + g + ", " + b +
-                ", 0.20); border: 1px solid rgba(" + r + ", " + g + ", " + b + ", 0.65);";
-            ref.label.style = "color: " + (activeCss || COLOR_TEXT) + ";";
+            this._setStyle(ref.button, "background-color: rgba(" + r + ", " + g + ", " + b +
+                ", 0.20); border: 1px solid rgba(" + r + ", " + g + ", " + b + ", 0.65);");
+            this._setStyle(ref.label, "color: " + (activeCss || COLOR_TEXT) + ";");
         } else if (!enabled) {
-            ref.button.style = "background-color: rgba(240, 246, 252, 0.02); border: 1px solid rgba(240, 246, 252, 0.05);";
-            ref.label.style = "color: #5b6573;";
+            this._setStyle(ref.button, "background-color: rgba(240, 246, 252, 0.02); border: 1px solid rgba(240, 246, 252, 0.05);");
+            this._setStyle(ref.label, "color: #5b6573;");
         } else {
-            ref.button.style = "";
-            ref.label.style = "";
+            this._setStyle(ref.button, "");
+            this._setStyle(ref.label, "");
         }
     }
 
@@ -1661,30 +1791,34 @@ class CiNitroDesklet extends Desklet.Desklet {
             const r = info.rgb[0];
             const g = info.rgb[1];
             const b = info.rgb[2];
-            this._modeBadge.set_text(info.label.toUpperCase());
-            this._modeBadge.style = "color: " + info.css +
+            this._setText(this._modeBadge, info.label.toUpperCase());
+            this._setStyle(this._modeBadge, "color: " + info.css +
                 "; background-color: rgba(" + r + ", " + g + ", " + b +
-                ", 0.14); border: 1px solid rgba(" + r + ", " + g + ", " + b + ", 0.38);";
+                ", 0.14); border: 1px solid rgba(" + r + ", " + g + ", " + b + ", 0.38);");
             this._modeBadge.visible = true;
         } else {
             this._modeBadge.visible = false;
         }
 
+        const controlsVisible = this._showControlsPage();
+
         // Thermal modes.
         const choices = (state && state.profileChoices) || [];
         const knownChoices = choices.filter(id => Collector.acerProfileInfo(id) !== null);
         const showModes = available && knownChoices.length > 0;
-        this._modeBlock.visible = showModes;
-        if (showModes) {
-            for (const id of Object.keys(this._profileButtons)) {
-                const ref = this._profileButtons[id];
-                const supported = knownChoices.indexOf(id) !== -1;
-                const allowed = supported && Collector.acerProfileAllowed(id, state.onAc);
-                ref.button.visible = supported;
-                this._setChoiceState(ref, state.profile === id, allowed, ref.info.rgb, ref.info.css);
+        if (controlsVisible) {
+            this._modeBlock.visible = showModes;
+            if (showModes) {
+                for (const id of Object.keys(this._profileButtons)) {
+                    const ref = this._profileButtons[id];
+                    const supported = knownChoices.indexOf(id) !== -1;
+                    const allowed = supported && Collector.acerProfileAllowed(id, state.onAc);
+                    ref.button.visible = supported;
+                    this._setChoiceState(ref, state.profile === id, allowed, ref.info.rgb, ref.info.css);
+                }
+                this._setText(this._modeMeta, info ? info.label.toUpperCase() : "—");
+                this._setStyle(this._modeMeta, "color: " + (info ? info.css : COLOR_MUTED) + ";");
             }
-            this._modeMeta.set_text(info ? info.label.toUpperCase() : "—");
-            this._modeMeta.style = "color: " + (info ? info.css : COLOR_MUTED) + ";";
         }
 
         // Fan control and RPM readout.
@@ -1693,47 +1827,51 @@ class CiNitroDesklet extends Desklet.Desklet {
         const rpm = (state && state.fanRpm) || [null, null];
         const hasRpm = rpm[0] !== null || rpm[1] !== null;
         const hasFan = available && (fanSpeed !== null || hasRpm);
-        this._fanBlock.visible = hasFan;
-        if (hasFan) {
-            const hasControl = fanSpeed !== null;
-            const custom = fanMode === "custom" && hasControl;
-            this._fanControlsBox.visible = hasControl;
-            this._fanRpmLabel.visible = !custom;
-            this._fanRowsBox.visible = custom;
+        if (controlsVisible) {
+            this._fanBlock.visible = hasFan;
+            if (hasFan) {
+                const hasControl = fanSpeed !== null;
+                const custom = fanMode === "custom" && hasControl;
+                this._fanControlsBox.visible = hasControl;
+                this._fanRpmLabel.visible = !custom;
+                this._fanRowsBox.visible = custom;
 
-            const cpuRpm = (rpm[0] !== null ? String(rpm[0]) : "—") + " RPM";
-            const gpuRpm = (rpm[1] !== null ? String(rpm[1]) : "—") + " RPM";
-            this._fanRpmLabel.set_text("CPU " + cpuRpm + " · GPU " + gpuRpm);
-            this._fanCpuRow.rpm.set_text(cpuRpm);
-            this._fanGpuRow.rpm.set_text(gpuRpm);
+                const cpuRpm = (rpm[0] !== null ? String(rpm[0]) : "—") + " RPM";
+                const gpuRpm = (rpm[1] !== null ? String(rpm[1]) : "—") + " RPM";
+                this._setText(this._fanRpmLabel, "CPU " + cpuRpm + " · GPU " + gpuRpm);
+                this._setText(this._fanCpuRow.rpm, cpuRpm);
+                this._setText(this._fanGpuRow.rpm, gpuRpm);
 
-            for (const mode of ["auto", "max", "custom"]) {
-                this._setChoiceState(
-                    this._fanButtons[mode],
-                    fanMode === mode,
-                    hasControl,
-                    RGB.fan,
-                    "#39c5cf"
-                );
-            }
-
-            if (hasControl) {
-                const cpuDuty = custom ? fanSpeed.cpu : this._storedFanDuty("cpu");
-                const gpuDuty = custom ? fanSpeed.gpu : this._storedFanDuty("gpu");
-
-                if (!this._fanCpuRow.slider.isDragging()) {
-                    this._fanDutyCpu = cpuDuty;
-                    this._fanCpuRow.slider.setValue(cpuDuty);
-                    this._fanCpuRow.slider.setActive(custom);
-                    this._fanCpuRow.duty.set_text(cpuDuty + "%");
-                    this._fanCpuRow.duty.style = "color: " + (custom ? COLOR_TEXT : COLOR_MUTED) + ";";
+                for (const mode of ["auto", "max", "custom"]) {
+                    this._setChoiceState(
+                        this._fanButtons[mode],
+                        fanMode === mode,
+                        hasControl,
+                        RGB.fan,
+                        "#39c5cf"
+                    );
                 }
-                if (!this._fanGpuRow.slider.isDragging()) {
-                    this._fanDutyGpu = gpuDuty;
-                    this._fanGpuRow.slider.setValue(gpuDuty);
-                    this._fanGpuRow.slider.setActive(custom);
-                    this._fanGpuRow.duty.set_text(gpuDuty + "%");
-                    this._fanGpuRow.duty.style = "color: " + (custom ? COLOR_TEXT : COLOR_MUTED) + ";";
+
+                if (hasControl) {
+                    const cpuDuty = custom ? fanSpeed.cpu : this._storedFanDuty("cpu");
+                    const gpuDuty = custom ? fanSpeed.gpu : this._storedFanDuty("gpu");
+
+                    if (!this._fanCpuRow.slider.isDragging()) {
+                        this._fanDutyCpu = cpuDuty;
+                        this._fanCpuRow.slider.setValue(cpuDuty);
+                        this._fanCpuRow.slider.setActive(custom);
+                        this._setText(this._fanCpuRow.duty, cpuDuty + "%");
+                        this._setStyle(this._fanCpuRow.duty,
+                            "color: " + (custom ? COLOR_TEXT : COLOR_MUTED) + ";");
+                    }
+                    if (!this._fanGpuRow.slider.isDragging()) {
+                        this._fanDutyGpu = gpuDuty;
+                        this._fanGpuRow.slider.setValue(gpuDuty);
+                        this._fanGpuRow.slider.setActive(custom);
+                        this._setText(this._fanGpuRow.duty, gpuDuty + "%");
+                        this._setStyle(this._fanGpuRow.duty,
+                            "color: " + (custom ? COLOR_TEXT : COLOR_MUTED) + ";");
+                    }
                 }
             }
         }
@@ -1743,24 +1881,26 @@ class CiNitroDesklet extends Desklet.Desklet {
         const backlight = state ? state.backlightTimeout : null;
         const hasBatteryPct = !!(state && state.batteryPct !== null && state.batteryPct !== undefined);
         const hasBattery = available && (limiter !== null || backlight !== null || hasBatteryPct);
-        this._batteryBlock.visible = hasBattery;
-        if (hasBattery) {
-            this._limiterRow.visible = limiter !== null;
-            this._backlightRow.visible = backlight !== null;
+        if (controlsVisible) {
+            this._batteryBlock.visible = hasBattery;
+            if (hasBattery) {
+                this._limiterRow.visible = limiter !== null;
+                this._backlightRow.visible = backlight !== null;
 
-            const parts = [];
-            if (hasBatteryPct) parts.push(state.batteryPct + "%");
-            if (state.onAc === true) parts.push("AC");
-            else if (state.onAc === false) parts.push(_("BATTERY"));
-            this._batteryMeta.set_text(parts.join(" · ") || "—");
+                const parts = [];
+                if (hasBatteryPct) parts.push(state.batteryPct + "%");
+                if (state.onAc === true) parts.push("AC");
+                else if (state.onAc === false) parts.push(_("BATTERY"));
+                this._setText(this._batteryMeta, parts.join(" · ") || "—");
 
-            if (limiter !== null) {
-                this._limiterButton.label.set_text(limiter ? "ON" : "OFF");
-                this._setChoiceState(this._limiterButton, limiter, true, RGB.care, "#3fb950");
-            }
-            if (backlight !== null) {
-                this._backlightButton.label.set_text(backlight ? "ON" : "OFF");
-                this._setChoiceState(this._backlightButton, backlight, true, RGB.care, "#3fb950");
+                if (limiter !== null) {
+                    this._setText(this._limiterButton.label, limiter ? "ON" : "OFF");
+                    this._setChoiceState(this._limiterButton, limiter, true, RGB.care, "#3fb950");
+                }
+                if (backlight !== null) {
+                    this._setText(this._backlightButton.label, backlight ? "ON" : "OFF");
+                    this._setChoiceState(this._backlightButton, backlight, true, RGB.care, "#3fb950");
+                }
             }
         }
 
@@ -1990,17 +2130,17 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._lastGpu = { gpus: list, error: error || null };
         const gpu = list.length ? list[0] : null;
         const unit = this.tempUnit;
+        const detailed = this.layoutMode === "detailed";
+        const minimal = this.layoutMode === "minimal";
+        const detailsVisible = this._showDetailsPage();
 
         if (gpu) {
             const shownName = truncateText(gpu.shortName || gpu.name || "GPU", 22);
-            this._gpuName.set_text(shownName);
-            this._gpuLoad.set_text(Collector.formatPercent(gpu.load, 0));
             const gpuTempColor = Collector.temperatureColor(gpu.tempC);
             const gpuTempText = Collector.formatTemperature(gpu.tempC, unit);
-            this._gpuTemp.set_text(gpuTempText);
-            this._gpuTemp.style = "color: " + gpuTempColor + ";";
 
             let vramUsedText = "— GB";
+            let vramText = "— / — GB";
             if (gpu.memUsedMiB !== null && gpu.memUsedMiB !== undefined &&
                 gpu.memTotalMiB !== null && gpu.memTotalMiB !== undefined) {
                 vramUsedText = Collector.formatGB(gpu.memUsedMiB) + " GB";
@@ -2009,15 +2149,9 @@ class CiNitroDesklet extends Desklet.Desklet {
                     const decimals = gpu.memPct > 0 && gpu.memPct < 10 ? 1 : 0;
                     vramPct = Collector.formatPercent(gpu.memPct, decimals);
                 }
-                this._gpuVram.set_text(
-                    Collector.formatGB(gpu.memUsedMiB) + " / " +
-                    Collector.formatGB(gpu.memTotalMiB) + " GB · " + vramPct
-                );
-            } else {
-                this._gpuVram.set_text("— / — GB");
+                vramText = Collector.formatGB(gpu.memUsedMiB) + " / " +
+                    Collector.formatGB(gpu.memTotalMiB) + " GB · " + vramPct;
             }
-            this._gpuVram.style = "color: " + this._memoryTextColor(gpu.memPct) + ";";
-            this._vramMeter.setValue(gpu.memPct);
 
             this._minimalData.gpu = {
                 pct: gpu.load,
@@ -2029,53 +2163,74 @@ class CiNitroDesklet extends Desklet.Desklet {
                 text: vramUsedText,
                 color: this._memoryTextColor(gpu.memPct),
             };
-            this._applyRing("gpu");
-            this._applyRing("vram");
-
-            if (recordHistory && gpu.load !== null && gpu.load !== undefined)
-                this._gpuSpark.push(gpu.load);
-
-            // Expanded-only hardware details.
-            const parts = [];
-            if ((gpu.clockGfx !== null && gpu.clockGfx !== undefined) ||
-                (gpu.clockMem !== null && gpu.clockMem !== undefined)) {
-                const coreClock = (gpu.clockGfx !== null && gpu.clockGfx !== undefined)
-                    ? Math.round(gpu.clockGfx) + ""
-                    : "—";
-                const memClock = (gpu.clockMem !== null && gpu.clockMem !== undefined)
-                    ? Math.round(gpu.clockMem) + ""
-                    : "—";
-                parts.push("Core " + coreClock + " / Mem " + memClock + " MHz");
+            if (minimal) {
+                this._applyRing("gpu");
+                this._applyRing("vram");
             }
-            if (gpu.powerW !== null && gpu.powerW !== undefined) {
-                let power = "Power " + gpu.powerW.toFixed(1);
-                if (gpu.powerLimitW !== null && gpu.powerLimitW !== undefined)
-                    power += " / " + Math.round(gpu.powerLimitW) + " W";
-                else
-                    power += " W";
-                parts.push(power);
+
+            if (detailed) {
+                this._setText(this._gpuName, shownName);
+                this._setText(this._gpuLoad, Collector.formatPercent(gpu.load, 0));
+                this._setText(this._gpuTemp, gpuTempText);
+                this._setStyle(this._gpuTemp, "color: " + gpuTempColor + ";");
+                this._setText(this._gpuVram, vramText);
+                this._setStyle(this._gpuVram, "color: " + this._memoryTextColor(gpu.memPct) + ";");
+                this._vramMeter.setValue(gpu.memPct);
+
+                if (recordHistory && gpu.load !== null && gpu.load !== undefined)
+                    this._gpuSpark.push(gpu.load);
             }
-            this._gpuSpecs.set_text(parts.join("  ·  "));
-            this._gpuSpecsHasText = parts.length > 0;
+
+            if (detailed && this.expanded) {
+                // Expanded-only hardware details.
+                const parts = [];
+                if ((gpu.clockGfx !== null && gpu.clockGfx !== undefined) ||
+                    (gpu.clockMem !== null && gpu.clockMem !== undefined)) {
+                    const coreClock = (gpu.clockGfx !== null && gpu.clockGfx !== undefined)
+                        ? Math.round(gpu.clockGfx) + ""
+                        : "—";
+                    const memClock = (gpu.clockMem !== null && gpu.clockMem !== undefined)
+                        ? Math.round(gpu.clockMem) + ""
+                        : "—";
+                    parts.push("Core " + coreClock + " / Mem " + memClock + " MHz");
+                }
+                if (gpu.powerW !== null && gpu.powerW !== undefined) {
+                    let power = "Power " + gpu.powerW.toFixed(1);
+                    if (gpu.powerLimitW !== null && gpu.powerLimitW !== undefined)
+                        power += " / " + Math.round(gpu.powerLimitW) + " W";
+                    else
+                        power += " W";
+                    parts.push(power);
+                }
+                this._gpuSpecs.set_text(parts.join("  ·  "));
+                this._gpuSpecsHasText = parts.length > 0;
+            }
         } else {
-            const missing = error === "no-gpu" ? _("not detected") : _("unavailable");
-            this._gpuName.set_text(missing);
-            this._gpuLoad.set_text("—%");
-            this._gpuTemp.set_text("—");
-            this._gpuTemp.style = "color: " + COLOR_MUTED + ";";
-            this._gpuVram.set_text("— / — GB");
-            this._gpuVram.style = "color: " + COLOR_MUTED + ";";
-            this._vramMeter.setValue(null);
-            this._gpuSpecs.set_text("");
-            this._gpuSpecsHasText = false;
+            const missing = error === "no-gpu" ? _("not detected")
+                : (error === "suspended" ? _("asleep") : _("unavailable"));
+            if (detailed) {
+                this._setText(this._gpuName, missing);
+                this._setText(this._gpuLoad, "—%");
+                this._setText(this._gpuTemp, "—");
+                this._setStyle(this._gpuTemp, "color: " + COLOR_MUTED + ";");
+                this._setText(this._gpuVram, "— / — GB");
+                this._setStyle(this._gpuVram, "color: " + COLOR_MUTED + ";");
+                this._vramMeter.setValue(null);
+                if (this.expanded) {
+                    this._gpuSpecs.set_text("");
+                    this._gpuSpecsHasText = false;
+                }
+            }
             this._minimalData.gpu = { pct: null, text: "—", color: COLOR_MUTED };
             this._minimalData.vram = { pct: null, text: "— GB", color: COLOR_MUTED };
-            this._applyRing("gpu");
-            this._applyRing("vram");
+            if (minimal) {
+                this._applyRing("gpu");
+                this._applyRing("vram");
+            }
         }
 
-        this._gpuSpecs.visible = !!this.expanded && this._gpuSpecsHasText;
-        this._renderPowerSection();
+        this._gpuSpecs.visible = detailed && !!this.expanded && this._gpuSpecsHasText;
+        if (detailsVisible) this._renderPowerSection();
     }
 
     _memoryTextColor(pct) {
@@ -2129,7 +2284,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         for (let i = 0; i < this._threadCells.length && i < threads.length; i++) {
             const cell = this._threadCells[i];
             const load = threads[i].load;
-            cell.value.set_text(Collector.formatPercent(load, 0));
+            this._setText(cell.value, Collector.formatPercent(load, 0));
             cell.meter.setValue(load);
         }
     }
@@ -2178,23 +2333,28 @@ class CiNitroDesklet extends Desklet.Desklet {
         for (let i = 0; i < this._sensorCells.length && i < sensors.length; i++) {
             const cell = this._sensorCells[i];
             const sensor = sensors[i];
-            cell.name.set_text(sensor.label || sensor.name || "");
-            cell.value.set_text(Collector.formatTemperature(sensor.tempC, unit));
+            this._setText(cell.name, sensor.label || sensor.name || "");
+            this._setText(cell.value, Collector.formatTemperature(sensor.tempC, unit));
             const color = Collector.temperatureColor(sensor.tempC);
-            cell.value.style = "color: " + color + ";";
-            cell.dot.style = "color: " + color + ";";
+            this._setStyle(cell.value, "color: " + color + ";");
+            this._setStyle(cell.dot, "color: " + color + ";");
         }
     }
 
     _queueAllRepaints() {
-        this._cpuSpark.queueRepaint();
-        this._gpuSpark.queueRepaint();
-        this._ramSpark.queueRepaint();
-        this._vramMeter.queueRepaint();
-        for (const key of Object.keys(this._ringCells))
-            this._ringCells[key].gauge.queueRepaint();
-        for (let i = 0; i < this._threadCells.length; i++)
-            this._threadCells[i].meter.queueRepaint();
+        if (this.layoutMode === "detailed") {
+            this._cpuSpark.queueRepaint();
+            this._gpuSpark.queueRepaint();
+            this._ramSpark.queueRepaint();
+            this._vramMeter.queueRepaint();
+        } else {
+            for (const key of Object.keys(this._ringCells))
+                this._ringCells[key].gauge.queueRepaint();
+        }
+        if (this._showDetailsPage()) {
+            for (let i = 0; i < this._threadCells.length; i++)
+                this._threadCells[i].meter.queueRepaint();
+        }
     }
 
     _queueRepaintIdle() {

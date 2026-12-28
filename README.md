@@ -180,7 +180,7 @@ xlet-settings desklet cinitro@local -i <instance-id>
 |---|---|---|
 | Expanded view | off | Opened/collapsed from the **MORE** menu |
 | Layout | Detailed cards | Detailed cards with plots, or minimal rings without plots |
-| Refresh interval | 1.0 s | 0.5–5 s; GPU polling is asynchronous |
+| Refresh interval | 1.0 s | 0.5–5 s; GPU polling is asynchronous and slows when collapsed (2× detailed, 4× rings-only, minimums 2 s / 4 s) |
 | Temperature unit | Celsius | Fahrenheit converts the display only |
 | List all temperature sensors in Telemetry tab | on | Shortens the telemetry panel when off |
 | Custom CPU / GPU fan duty | 40% | Slider positions for Custom mode; updated when sliders move |
@@ -206,7 +206,7 @@ Fan sliders appear only while Custom mode is active:
 | CPU model / frequency | `/proc/cpuinfo`, `cpufreq/scaling_cur_freq` (with `cpu MHz` fallback) |
 | RAM / swap | `/proc/meminfo` (`used = MemTotal - MemAvailable`) |
 | CPU / board temperatures | `/sys/class/hwmon/hwmon*/temp*_input` + labels, `/sys/class/thermal/thermal_zone*` |
-| NVIDIA GPU | async `nvidia-smi --query-gpu=… --format=csv,noheader,nounits` once per refresh |
+| NVIDIA GPU | async `nvidia-smi --query-gpu=… --format=csv,noheader,nounits`, only while the dGPU is awake (PCI `power/runtime_status`), at the active expanded/collapsed cadence |
 | Acer thermal modes | `/sys/firmware/acpi/platform_profile` |
 | Acer fan control / battery care | Linuwu-Sense `nitro_sense/` or `predator_sense/` attributes |
 | CPU / GPU fan RPM | hwmon `fan1_input` / `fan2_input` from Linuwu-Sense |
@@ -224,8 +224,11 @@ Notes:
   CPU package reading). Some laptops expose an unreliable `psys` counter that
   reads below package power, so CiNitro hides it instead of showing a
   misleading total.
-- Polling `nvidia-smi` keeps the dGPU driver active; raise the refresh interval
-  when running on battery.
+- Polling `nvidia-smi` wakes the dGPU, so CiNitro checks the NVIDIA PCI
+  device's `power/runtime_status` and does not poll while it is runtime-suspended;
+  GPU fields show `asleep` until an application wakes the GPU. Collapsed layouts
+  poll more slowly and pause after idle samples so the dGPU can suspend again.
+  You can also raise the refresh interval when running on battery.
 - Acer controls are capability-detected from sysfs. Missing controls show as
   unavailable instead of breaking the widget.
 - GPU TGP unlocking / GPU overclocking is not implemented.
@@ -256,6 +259,8 @@ Notes:
   in the test suite outside Cinnamon.
 - The widget reads telemetry synchronously each tick and polls `nvidia-smi`
   asynchronously so the Cinnamon UI thread never blocks on subprocesses.
+  Sensor/fan discovery is cached, hidden layout sections are not updated, and
+  unchanged labels/styles are left untouched to keep idle CPU usage low.
 - Acer writes are validated in the collector (profile choices, AC restrictions,
   fan duty bounds) and sent directly to sysfs using the `linuwu_sense` group.
 - The desklet itself never calls `systemctl` or handles root privileges.
@@ -299,6 +304,7 @@ selection, Acer profile/fan helpers, an in-memory fake sysfs tree for
 | Thermal modes on battery missing | Firmware only accepts Balanced on battery; Quiet and Performance are dimmed until AC is connected. |
 | Thermal mode reverts | PPD is probably active again. Disable and mask PPD as shown above, or re-run `./install.sh`. |
 | Fan mode switches to Auto by itself | Quiet (or another profile change) can reset fans to Auto in the driver. Press Auto/Max/Custom again to change it. |
+| GPU shows `asleep` | Normal when NVIDIA runtime power management has suspended the dGPU; GPU metrics resume when an application wakes it. |
 | GPU shows unavailable | Install/check the NVIDIA driver so `nvidia-smi` works. |
 | Cinnamon logs module errors after update | Restart Cinnamon or log out/in. Desklet JavaScript is reloaded, but `collector.js` is cached by Cinnamon's module loader. |
 
