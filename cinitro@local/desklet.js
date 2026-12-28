@@ -531,6 +531,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._ringSig = null;
         this._headerRow = null;
         this._anchorTimerId = 0;
+        this._clampTimerId = 0;
         this._pendingResize = null;
         this._baseX = null;
         this._baseY = null;
@@ -840,19 +841,40 @@ class CiNitroDesklet extends Desklet.Desklet {
         const area = pending.area;
         newX = Math.round(Math.max(area.x, Math.min(newX, area.x + area.width - w)));
         newY = Math.round(Math.max(area.y, Math.min(newY, area.y + area.height - h)));
-        if (Math.abs(newX - x) < 0.5 && Math.abs(newY - y) < 0.5) return;
-        if (this._baseX === null || this._baseY === null) {
-            this._baseX = x;
-            this._baseY = y;
+        if (Math.abs(newX - x) >= 0.5 || Math.abs(newY - y) >= 0.5) {
+            if (this._baseX === null || this._baseY === null) {
+                this._baseX = x;
+                this._baseY = y;
+            }
+            const dx = newX - x;
+            const dy = newY - y;
+            this.actor.set_position(newX, newY);
+            this._autoOffsetX += dx;
+            this._autoOffsetY += dy;
         }
-        const dx = newX - x;
-        const dy = newY - y;
-        this.actor.set_position(newX, newY);
-        this._autoOffsetX += dx;
-        this._autoOffsetY += dy;
+        this._scheduleLayoutClamp();
     }
 
-    _clampToWorkArea() {
+    _scheduleLayoutClamp() {
+        if (!this.actor || !this.actor.mapped) return;
+        if (this._clampTimerId) {
+            GLib.source_remove(this._clampTimerId);
+            this._clampTimerId = 0;
+        }
+        this._clampTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 180, () => {
+            this._clampTimerId = 0;
+            if (!this._destroyed) {
+                try {
+                    this._clampToWorkArea(true);
+                } catch (e) {
+                    this._logError("layout clamp failed", e);
+                }
+            }
+            return false;
+        });
+    }
+
+    _clampToWorkArea(trackOffset) {
         if (!this.actor || !this.actor.mapped) return;
         const [w, h] = this.actor.get_transformed_size();
         if (!(w > 1 && h > 1)) return;
@@ -861,8 +883,17 @@ class CiNitroDesklet extends Desklet.Desklet {
         if (!area) return;
         const newX = Math.round(Math.max(area.x, Math.min(x, area.x + area.width - w)));
         const newY = Math.round(Math.max(area.y, Math.min(y, area.y + area.height - h)));
-        if (newX !== Math.round(x) || newY !== Math.round(y))
+        if (newX !== Math.round(x) || newY !== Math.round(y)) {
+            if (trackOffset) {
+                if (this._baseX === null || this._baseY === null) {
+                    this._baseX = x;
+                    this._baseY = y;
+                }
+                this._autoOffsetX += newX - x;
+                this._autoOffsetY += newY - y;
+            }
             this.actor.set_position(newX, newY);
+        }
     }
 
     _applyRootStyle(geometryMayChange) {
@@ -1018,6 +1049,7 @@ class CiNitroDesklet extends Desklet.Desklet {
     _setActiveTab(tab) {
         if (tab !== "controls" && tab !== "details") return;
         if (this._activeTab === tab) return;
+        this._prepareGeometryChange();
         this._activeTab = tab;
         this._applyPageVisibility();
         this._refreshVisibleFromCache();
@@ -2158,6 +2190,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         }
 
         if (wasAvailable !== available) {
+            this._prepareGeometryChange();
             this._applyPageVisibility();
             this._root.queue_relayout();
             this.actor.queue_relayout();
@@ -2628,6 +2661,10 @@ class CiNitroDesklet extends Desklet.Desklet {
         if (this._anchorTimerId) {
             GLib.source_remove(this._anchorTimerId);
             this._anchorTimerId = 0;
+        }
+        if (this._clampTimerId) {
+            GLib.source_remove(this._clampTimerId);
+            this._clampTimerId = 0;
         }
         this._pendingResize = null;
         if (this._outsideClickId) {
