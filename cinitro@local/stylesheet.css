@@ -120,6 +120,35 @@
     padding-top: 0px;
 }
 
+/* Compact two-ring sleep mode (GPU runtime-suspended, details collapsed) */
+.utw-rings-compact {
+    padding: 8px 10px 9px 10px;
+    border-radius: 13px;
+}
+.utw-rings-compact .utw-header-row {
+    spacing: 2px;
+    padding: 1px 0px 5px 0px;
+}
+.utw-rings-compact .utw-title {
+    font-size: 10px;
+}
+.utw-rings-compact .utw-mode-badge {
+    min-width: 0px;
+    font-size: 8px;
+    padding: 1px 4px;
+    border-radius: 4px;
+}
+.utw-rings-compact .utw-header-menu {
+    padding: 1px 4px;
+}
+.utw-rings-compact .utw-toggle-label {
+    font-size: 8px;
+}
+.utw-rings-compact .utw-ring-grid {
+    padding-top: 3px;
+    padding-bottom: 1px;
+}
+
 /* Dividers and cards */
 .utw-divider {
     height: 1px;

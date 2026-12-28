@@ -529,6 +529,14 @@ class CiNitroDesklet extends Desklet.Desklet {
 
         this._ringCells = {};
         this._ringSig = null;
+        this._headerRow = null;
+        this._anchorTimerId = 0;
+        this._pendingResize = null;
+        this._baseX = null;
+        this._baseY = null;
+        this._autoOffsetX = 0;
+        this._autoOffsetY = 0;
+        this._initialClampDone = false;
         this._minimalData = {
             cpu: { pct: null, text: "—", color: COLOR_MUTED },
             ram: { pct: null, text: "— GB", color: COLOR_MUTED },
@@ -670,8 +678,173 @@ class CiNitroDesklet extends Desklet.Desklet {
         if (this._lastGpu) this._applyGpu(this._lastGpu.gpus, this._lastGpu.error, false);
     }
 
-    _applyRootStyle() {
+    _gpuAsleepState() {
+        return !!this._gpuSuspended;
+    }
+
+    _isCompactRings() {
+        return this.layoutMode === "minimal" && !this.expanded && this._gpuAsleepState();
+    }
+
+    _ringGap() {
+        return this._currentWidth() < 360 ? 6 : 8;
+    }
+
+    _baseRingSize() {
         const width = this._currentWidth();
+        const gap = this._ringGap();
+        const cellWidth = Math.max(64, Math.floor((width - gap * 3) / 4));
+        return Math.min(128, Math.max(64, cellWidth - 4));
+    }
+
+    _configureCompactHeader(compact) {
+        if (compact) this._root.add_style_class_name("utw-rings-compact");
+        else this._root.remove_style_class_name("utw-rings-compact");
+        if (this._markLabel) this._markLabel.visible = !compact;
+    }
+
+    _layoutContentWidth() {
+        if (!this._isCompactRings()) return this._currentWidth();
+        this._configureCompactHeader(true);
+        const rowWidth = this._baseRingSize() * 2 + this._ringGap();
+        let headerWidth = 0;
+        if (this._headerRow) {
+            const pref = this._headerRow.get_preferred_width(-1);
+            headerWidth = Math.max(pref[1] || 0, pref[0] || 0);
+        }
+        return Math.round(Math.max(160, rowWidth, headerWidth));
+    }
+
+    _workAreaForRect(rect) {
+        const monitors = Main.layoutManager.monitors || [];
+        let best = null;
+        let bestOverlap = -1;
+        for (const monitor of monitors) {
+            const iw = Math.max(0, Math.min(rect.x + rect.width, monitor.x + monitor.width) -
+                Math.max(rect.x, monitor.x));
+            const ih = Math.max(0, Math.min(rect.y + rect.height, monitor.y + monitor.height) -
+                Math.max(rect.y, monitor.y));
+            const overlap = iw * ih;
+            if (overlap > bestOverlap) {
+                bestOverlap = overlap;
+                best = monitor;
+            }
+        }
+        if (!best) best = Main.layoutManager.primaryMonitor;
+        if (!best) return null;
+        const index = best.index !== undefined ? best.index : monitors.indexOf(best);
+        try {
+            const ws = global.workspace_manager.get_active_workspace();
+            if (ws && typeof ws.get_work_area_for_monitor === "function") {
+                const area = ws.get_work_area_for_monitor(index);
+                if (area && area.width > 0 && area.height > 0) {
+                    return { x: area.x, y: area.y, width: area.width, height: area.height };
+                }
+            }
+        } catch (e) {
+            // Fall back to full monitor geometry.
+        }
+        return { x: best.x, y: best.y, width: best.width, height: best.height };
+    }
+
+    _syncBasePosition(x, y) {
+        if (this._baseX === null || this._baseY === null) {
+            this._baseX = x;
+            this._baseY = y;
+            this._autoOffsetX = 0;
+            this._autoOffsetY = 0;
+            return;
+        }
+        const expectedX = this._baseX + this._autoOffsetX;
+        const expectedY = this._baseY + this._autoOffsetY;
+        if (Math.abs(x - expectedX) > 1 || Math.abs(y - expectedY) > 1) {
+            this._baseX = x;
+            this._baseY = y;
+            this._autoOffsetX = 0;
+            this._autoOffsetY = 0;
+        }
+    }
+
+    _prepareGeometryChange() {
+        if (!this._root || !this.actor || !this.actor.mapped) return;
+        if (!this._pendingResize) {
+            const [w, h] = this.actor.get_transformed_size();
+            if (!(w > 1 && h > 1)) return;
+            const [x, y] = this.actor.get_transformed_position();
+            const area = this._workAreaForRect({ x: x, y: y, width: w, height: h });
+            if (!area) return;
+            this._syncBasePosition(x, y);
+            const leftGap = x - area.x;
+            const rightGap = area.x + area.width - (x + w);
+            const topGap = y - area.y;
+            const bottomGap = area.y + area.height - (y + h);
+            this._pendingResize = {
+                rect: { x: x, y: y, width: w, height: h },
+                area: area,
+                anchorH: rightGap < leftGap ? "right" : "left",
+                anchorV: bottomGap < topGap ? "bottom" : "top",
+            };
+        }
+        this._schedulePendingAnchor();
+    }
+
+    _schedulePendingAnchor() {
+        if (this._anchorTimerId) return;
+        this._anchorTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 40, () => {
+            this._anchorTimerId = 0;
+            if (!this._destroyed) {
+                try {
+                    this._applyPendingAnchor();
+                } catch (e) {
+                    this._logError("position update failed", e);
+                }
+            }
+            return false;
+        });
+    }
+
+    _applyPendingAnchor() {
+        const pending = this._pendingResize;
+        this._pendingResize = null;
+        if (!pending || !this.actor) return;
+        const [x, y] = this.actor.get_transformed_position();
+        const [w, h] = this.actor.get_transformed_size();
+        const old = pending.rect;
+        let newX = pending.anchorH === "right" ? old.x + old.width - w : old.x;
+        let newY = pending.anchorV === "bottom" ? old.y + old.height - h : old.y;
+        const area = pending.area;
+        newX = Math.round(Math.max(area.x, Math.min(newX, area.x + area.width - w)));
+        newY = Math.round(Math.max(area.y, Math.min(newY, area.y + area.height - h)));
+        if (Math.abs(newX - x) < 0.5 && Math.abs(newY - y) < 0.5) return;
+        if (this._baseX === null || this._baseY === null) {
+            this._baseX = x;
+            this._baseY = y;
+        }
+        const dx = newX - x;
+        const dy = newY - y;
+        this.actor.set_position(newX, newY);
+        this._autoOffsetX += dx;
+        this._autoOffsetY += dy;
+    }
+
+    _clampToWorkArea() {
+        if (!this.actor || !this.actor.mapped) return;
+        const [w, h] = this.actor.get_transformed_size();
+        if (!(w > 1 && h > 1)) return;
+        const [x, y] = this.actor.get_transformed_position();
+        const area = this._workAreaForRect({ x: x, y: y, width: w, height: h });
+        if (!area) return;
+        const newX = Math.round(Math.max(area.x, Math.min(x, area.x + area.width - w)));
+        const newY = Math.round(Math.max(area.y, Math.min(y, area.y + area.height - h)));
+        if (newX !== Math.round(x) || newY !== Math.round(y))
+            this.actor.set_position(newX, newY);
+    }
+
+    _applyRootStyle(geometryMayChange) {
+        if (geometryMayChange) this._prepareGeometryChange();
+        const compact = this._isCompactRings();
+        this._configureCompactHeader(compact);
+        const width = this._layoutContentWidth();
         const alpha = (this._currentOpacity() / 100).toFixed(2);
         this._root.style = "width: " + width + "px; background-color: rgba(13, 17, 23, " + alpha + ");";
     }
@@ -698,7 +871,7 @@ class CiNitroDesklet extends Desklet.Desklet {
     }
 
     _onWidthChanged() {
-        this._applyRootStyle();
+        this._applyRootStyle(true);
         if (this._minimalBody) this._buildMinimalRings();
         if (this._lastSnapshot) this._applySnapshot(this._lastSnapshot, false);
         if (this._lastGpu) this._applyGpu(this._lastGpu.gpus, this._lastGpu.error, false);
@@ -706,7 +879,7 @@ class CiNitroDesklet extends Desklet.Desklet {
     }
 
     _onOpacityChanged() {
-        this._applyRootStyle();
+        this._applyRootStyle(false);
     }
 
     _setLayout(layout) {
@@ -718,6 +891,7 @@ class CiNitroDesklet extends Desklet.Desklet {
 
     _applyLayout() {
         if (!this._detailedBody || !this._minimalBody) return;
+        this._prepareGeometryChange();
         const minimal = this.layoutMode === "minimal";
         this._detailedBody.visible = !minimal;
         this._minimalBody.visible = minimal;
@@ -740,8 +914,10 @@ class CiNitroDesklet extends Desklet.Desklet {
 
     _applyRingLayout() {
         if (!this._root || !this._minimalBody) return;
-        this._applyRootStyle();
-        const sig = String(this._currentWidth());
+        this._applyRootStyle(true);
+        const sig = this._layoutContentWidth() + ":" +
+            (this._isCompactRings() ? "c" : "n") + ":" +
+            (this._gpuAsleepState() ? "s" : "a") + ":" + this._baseRingSize();
         if (sig !== this._ringSig) this._buildMinimalRings();
         this._lastGpuPollAt = 0;
         this._gpuIdleStreak = 0;
@@ -769,6 +945,7 @@ class CiNitroDesklet extends Desklet.Desklet {
     }
 
     _applyExpanded() {
+        this._prepareGeometryChange();
         const expanded = !!this.expanded;
         this._expandedBox.visible = expanded;
         this._gpuSpecs.visible = expanded && this._gpuSpecsHasText;
@@ -1016,6 +1193,7 @@ class CiNitroDesklet extends Desklet.Desklet {
 
     _buildHeader() {
         const headerRow = hbox(5, "utw-header-row");
+        this._headerRow = headerRow;
         this._markLabel = makeLabel("◆", "utw-mark");
         addInRow(headerRow, this._markLabel, false);
         addInRow(headerRow, makeLabel("CINITRO", "utw-title"), false);
@@ -1050,23 +1228,29 @@ class CiNitroDesklet extends Desklet.Desklet {
         if (!this._minimalBody) return;
         clearContainer(this._minimalBody);
         this._ringCells = {};
-        const width = this._currentWidth();
-        this._ringSig = String(width);
+        const asleep = this._gpuAsleepState();
+        const compact = this._isCompactRings();
+        const width = this._layoutContentWidth();
+        this._ringSig = width + ":" + (compact ? "c" : "n") + ":" +
+            (asleep ? "s" : "a") + ":" + this._baseRingSize();
 
-        // One horizontal row keeps the minimized rings-only view at the
-        // original widget width (and order CPU, GPU, RAM, VRAM).
-        const gap = width < 360 ? 6 : 8;
-        const cellWidth = Math.max(64, Math.floor((width - gap * 3) / 4));
-        const ringSize = Math.min(128, Math.max(64, cellWidth - 4));
+        const gap = this._ringGap();
+        const ringSize = this._baseRingSize();
+        const specs = asleep
+            ? [
+                { key: "cpu", title: "CPU", rgb: RGB.cpu },
+                { key: "ram", title: "RAM", rgb: RGB.ram },
+            ]
+            : [
+                { key: "cpu", title: "CPU", rgb: RGB.cpu },
+                { key: "gpu", title: "GPU", rgb: RGB.gpu },
+                { key: "ram", title: "RAM", rgb: RGB.ram },
+                { key: "vram", title: "VRAM", rgb: RGB.vram },
+            ];
+        const cellWidth = Math.max(60, Math.floor((width - gap * (specs.length - 1)) / specs.length));
         const titleSize = Math.max(8, Math.min(11, Math.round(ringSize * 0.115)));
         const valueSize = Math.max(11, Math.min(16, Math.round(ringSize * 0.16)));
         const row = hbox(gap, "utw-ring-row");
-        const specs = [
-            { key: "cpu", title: "CPU", rgb: RGB.cpu },
-            { key: "gpu", title: "GPU", rgb: RGB.gpu },
-            { key: "ram", title: "RAM", rgb: RGB.ram },
-            { key: "vram", title: "VRAM", rgb: RGB.vram },
-        ];
 
         for (const spec of specs) {
             const cell = new St.Widget({
@@ -1128,7 +1312,7 @@ class CiNitroDesklet extends Desklet.Desklet {
     }
 
     _applyAllRings() {
-        for (const key of ["cpu", "ram", "gpu", "vram"]) this._applyRing(key);
+        for (const key of Object.keys(this._ringCells)) this._applyRing(key);
     }
 
     _buildSparkArea(height) {
@@ -1542,6 +1726,17 @@ class CiNitroDesklet extends Desklet.Desklet {
 
     _tick() {
         if (this._destroyed) return;
+        if (!this._initialClampDone && this.actor && this.actor.mapped) {
+            const [w, h] = this.actor.get_transformed_size();
+            if (w > 1 && h > 1) {
+                this._initialClampDone = true;
+                try {
+                    this._clampToWorkArea();
+                } catch (e) {
+                    this._logError("initial position clamp failed", e);
+                }
+            }
+        }
         try {
             const snapshot = this._collector.snapshot(this._snapshotOptions());
             this._applySnapshot(snapshot, true);
@@ -1564,9 +1759,11 @@ class CiNitroDesklet extends Desklet.Desklet {
             this._gpuIdleStreak = 0;
             this._gpuIdleBackoffUntil = 0;
             if (!this._gpuSuspended || !this._lastGpu || this._lastGpu.error !== "suspended") {
+                const changed = !this._gpuSuspended;
                 this._gpuSuspended = true;
                 try {
                     this._applyGpu([], "suspended", false);
+                    if (changed) this._applyRingLayout();
                 } catch (e) {
                     this._logError("GPU sleep update failed", e);
                 }
@@ -1575,6 +1772,11 @@ class CiNitroDesklet extends Desklet.Desklet {
             if (this._gpuSuspended) {
                 this._gpuSuspended = false;
                 this._lastGpuPollAt = 0;
+                try {
+                    this._applyRingLayout();
+                } catch (e) {
+                    this._logError("GPU wake layout update failed", e);
+                }
             }
             if (now >= this._gpuUnavailableUntil &&
                 now >= this._gpuIdleBackoffUntil &&
@@ -2375,6 +2577,11 @@ class CiNitroDesklet extends Desklet.Desklet {
             Mainloop.source_remove(this._statusTimerId);
             this._statusTimerId = null;
         }
+        if (this._anchorTimerId) {
+            GLib.source_remove(this._anchorTimerId);
+            this._anchorTimerId = 0;
+        }
+        this._pendingResize = null;
         if (this._outsideClickId) {
             global.stage.disconnect(this._outsideClickId);
             this._outsideClickId = 0;

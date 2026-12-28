@@ -8,8 +8,9 @@ with NitroSense-style controls for supported Acer Nitro and Predator laptops:
 - CPU / GPU load, temperature, clocks, power draw, and rolling sparklines
 - RAM / VRAM usage and swap
 - Two layouts: **Detailed cards** with sparklines and meters, or **Minimal
-  rings** — four load gauges in one row with no plots (keeps the configured
-  width and shrinks the height when rings-only)
+  rings** — open load gauges in one row with no plots. When the NVIDIA GPU is
+  asleep, GPU/VRAM rings hide and the collapsed desklet compacts to two rings
+  (CPU + RAM) while staying anchored inside the monitor work area.
 - Every hwmon and thermal-zone temperature sensor, including Linuwu-Sense's
   Acer CPU/GPU/external EC sensors
 - Acer thermal modes reported by the firmware: **Eco, Quiet, Balanced,
@@ -29,6 +30,13 @@ CiNitro still works as a telemetry-only desklet.
 Minimal rings layout, selectable from **OPTIONS** in the header:
 
 ![Minimal rings view](docs/screenshots/minimal.png)
+
+When the NVIDIA GPU is runtime-suspended, the GPU/VRAM rings hide and the
+collapsed desklet compacts to CPU + RAM rings. Resizing is edge-anchored so it
+stays inside the current monitor’s work area (including right-edge and bottom
+placements):
+
+![Minimal rings with GPU asleep](docs/screenshots/minimal-sleep.png)
 
 ## Requirements
 
@@ -133,9 +141,14 @@ A thermal-mode badge appears in the header when Acer controls are available.
   - **Minimal rings**: one horizontal row of open circular load gauges in the
     order **CPU, GPU, RAM, VRAM** — no plots. Each ring's arc shows load or
     usage; the centre shows CPU/GPU temperature and RAM/VRAM used in GB.
-    The rings-only view keeps the configured widget width and the normal
-    title, **OPTIONS**, and **MORE** controls; opening Controls or Telemetry
-    via **MORE** expands the details below the ring row.
+    When the GPU is runtime-suspended, GPU/VRAM are hidden and the collapsed
+    view compacts to balanced **CPU + RAM** rings with a compact header while
+    keeping **CINITRO**, the thermal badge, **OPTIONS**, and **MORE** visible.
+    Width/height changes are anchored to the nearest horizontal/vertical edge
+    of the monitor work area, so placements near the right side or bottom stay
+    on screen; user drags become the new anchor and automatic shifts are not
+    persisted. Opening Controls or Telemetry via **MORE** expands below the
+    ring row at the configured width.
 - **CONTROLS** tab
   - **Thermal mode:** firmware-reported modes — **Eco**, **Quiet**, **Balanced**,
     **Performance**, plus **Turbo** on models that expose it. On battery, only
