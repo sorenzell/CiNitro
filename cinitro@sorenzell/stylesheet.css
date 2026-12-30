@@ -283,6 +283,9 @@
     min-width: 52px;
     text-align: right;
 }
+.utw-fan-telemetry-val {
+    min-width: 64px;
+}
 .utw-empty {
     color: #6e7681;
     font-size: 11px;

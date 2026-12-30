@@ -1183,8 +1183,9 @@ AcerProvider.prototype._readFanRpm = function () {
     return [this._readInt(dir + "/fan1_input"), this._readInt(dir + "/fan2_input")];
 };
 
-AcerProvider.prototype.readState = function (includeControls) {
+AcerProvider.prototype.readState = function (includeControls, includeFan) {
     const full = includeControls !== false;
+    const fan = full || includeFan === true;
     const choicesText = this._read(this.options.platformProfileChoices);
     const choices = choicesText ? choicesText.split(/\s+/).filter(Boolean) : [];
 
@@ -1212,7 +1213,7 @@ AcerProvider.prototype.readState = function (includeControls) {
         backlightTimeout = this._readBool(controlDir + "/backlight_timeout");
     }
 
-    const fanRpm = full ? this._readFanRpm() : [null, null];
+    const fanRpm = fan ? this._readFanRpm() : [null, null];
     const hasKnownProfile = choices.some(id => acerProfileInfo(id) !== null);
     let hasControl = false;
     if (controlDir) {
@@ -1318,6 +1319,7 @@ TelemetryCollector.prototype.snapshot = function (options) {
     const fullSensors = opts.fullSensors !== false;
     const includeFreq = opts.includeFreq !== false;
     const includeControls = opts.includeControls !== false;
+    const includeFan = opts.includeFan === true;
     return {
         timestamp: Date.now(),
         cpuModel: this.cpuModel,
@@ -1326,7 +1328,7 @@ TelemetryCollector.prototype.snapshot = function (options) {
         memory: collectMemory(),
         power: this.power.sample(),
         sensors: fullSensors ? this.sensors.sample() : this.sensors.sampleCpu(),
-        acer: this.acer.readState(includeControls),
+        acer: this.acer.readState(includeControls, includeFan),
     };
 };
 

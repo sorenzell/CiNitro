@@ -806,6 +806,17 @@ checkEqual(lightAcer.profile, "balanced", "light Acer state still reads profile"
 checkEqual(lightAcer.fanRpm[0], null, "light Acer state skips fan RPM reads");
 checkEqual(lightAcer.batteryLimiter, null, "light Acer state skips control reads");
 
+const fanOnlyAcer = fanProvider.readState(false, true);
+check(fanOnlyAcer.available, "fan-only Acer state reports availability");
+checkEqual(fanOnlyAcer.profile, "balanced", "fan-only Acer state still reads profile");
+checkEqual(fanOnlyAcer.fanRpm[0], 2450, "fan-only Acer state reads CPU fan RPM");
+checkEqual(fanOnlyAcer.fanRpm[1], 2300, "fan-only Acer state reads GPU fan RPM");
+checkEqual(fanOnlyAcer.fanSpeed, null, "fan-only Acer state skips fan duty control reads");
+checkEqual(fanOnlyAcer.fanMode, null, "fan-only Acer state has no fan mode");
+checkEqual(fanOnlyAcer.batteryLimiter, null, "fan-only Acer state skips battery limiter reads");
+checkEqual(fanOnlyAcer.backlightTimeout, null, "fan-only Acer state skips backlight reads");
+checkEqual(fanOnlyAcer.batteryPct, null, "fan-only Acer state skips battery capacity reads");
+
 // ---------------------------------------------------------------------------
 section("Real system integration");
 // ---------------------------------------------------------------------------

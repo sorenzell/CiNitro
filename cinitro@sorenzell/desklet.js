@@ -758,6 +758,7 @@ class CiNitroDesklet extends Desklet.Desklet {
             fullSensors: this._showDetailsPage(),
             includeFreq: this.layoutMode === "detailed",
             includeControls: this._showControlsPage(),
+            includeFan: this._showDetailsPage(),
         };
     }
 
@@ -2059,6 +2060,17 @@ class CiNitroDesklet extends Desklet.Desklet {
         return page;
     }
 
+    _makeFanTelemetryCell(text) {
+        const cell = hbox(5, "utw-power-cell");
+        const dot = makeLabel("●", "utw-dot");
+        dot.style = "color: #39c5cf;";
+        addInRow(cell, dot, false);
+        addInRow(cell, makeLabel(text, "utw-sensor-name"), true);
+        const value = makeLabel("— RPM", "utw-power-val utw-fan-telemetry-val");
+        addInRow(cell, value, false);
+        return { cell: cell, value: value };
+    }
+
     _buildPowerGrid() {
         clearContainer(this._powerGrid);
         this._powerCells = {};
@@ -2116,6 +2128,27 @@ class CiNitroDesklet extends Desklet.Desklet {
 
         this._powerBlock.visible = false;
         addFull(page, this._powerBlock);
+
+        this._fanTelemetryDivider = this._divider();
+        this._fanTelemetryDivider.visible = false;
+        addFull(page, this._fanTelemetryDivider);
+
+        this._fanTelemetryBlock = vbox(0, "utw-fan-telemetry-block");
+        const fanTelemetryHeader = hbox(0);
+        addInRow(fanTelemetryHeader, makeLabel("FAN SPEEDS", "utw-section-title"), false);
+        addFull(this._fanTelemetryBlock, fanTelemetryHeader);
+        const fanTelemetryGrid = vbox(5, "utw-grid");
+        const fanTelemetryRow = hbox(14, "utw-grid-row");
+        this._fanTelemetryCells = {
+            cpu: this._makeFanTelemetryCell(_("CPU fan")),
+            gpu: this._makeFanTelemetryCell(_("GPU fan")),
+        };
+        addInRow(fanTelemetryRow, this._fanTelemetryCells.cpu.cell, true);
+        addInRow(fanTelemetryRow, this._fanTelemetryCells.gpu.cell, true);
+        addFull(fanTelemetryGrid, fanTelemetryRow);
+        addFull(this._fanTelemetryBlock, fanTelemetryGrid);
+        this._fanTelemetryBlock.visible = false;
+        addFull(page, this._fanTelemetryBlock);
 
         this._threadsDivider = this._divider();
         this._threadsDivider.visible = false;
@@ -2186,8 +2219,11 @@ class CiNitroDesklet extends Desklet.Desklet {
             this._powerRow2.visible = this._powerCells.platform.cell.visible;
 
         const any = visibleCount > 0;
+        const fanVisible = !!(this._fanTelemetryBlock && this._fanTelemetryBlock.visible);
         this._powerBlock.visible = any;
-        this._threadsDivider.visible = any;
+        if (this._fanTelemetryDivider)
+            this._fanTelemetryDivider.visible = any && fanVisible;
+        this._threadsDivider.visible = any || fanVisible;
     }
 
     _buildExpanded() {
@@ -2605,6 +2641,24 @@ class CiNitroDesklet extends Desklet.Desklet {
         const rpm = (state && state.fanRpm) || [null, null];
         const hasRpm = rpm[0] !== null || rpm[1] !== null;
         const hasFan = available && (fanSpeed !== null || hasRpm);
+        if (this._fanTelemetryBlock) {
+            const showTelemetryFans = !!(available && hasRpm);
+            this._fanTelemetryBlock.visible = showTelemetryFans;
+            if (showTelemetryFans) {
+                const cpuRpmText = (rpm[0] !== null ? String(rpm[0]) : "—") + " RPM";
+                const gpuRpmText = (rpm[1] !== null ? String(rpm[1]) : "—") + " RPM";
+                this._setText(this._fanTelemetryCells.cpu.value, cpuRpmText);
+                this._setText(this._fanTelemetryCells.gpu.value, gpuRpmText);
+            }
+            if (this._fanTelemetryDivider) {
+                this._fanTelemetryDivider.visible = showTelemetryFans &&
+                    !!(this._powerBlock && this._powerBlock.visible);
+            }
+            if (this._threadsDivider) {
+                this._threadsDivider.visible = showTelemetryFans ||
+                    !!(this._powerBlock && this._powerBlock.visible);
+            }
+        }
         if (controlsVisible) {
             this._fanBlock.visible = hasFan;
             if (hasFan) {

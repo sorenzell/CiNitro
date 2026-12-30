@@ -204,6 +204,8 @@ A thermal-mode badge appears in the header when Acer controls are available.
 - **TELEMETRY** tab
   - **Power consumption:** CPU package and GPU wattage, plus platform (`psys`)
     when the firmware exposes a plausible value
+  - **Fan speeds:** read-only CPU and GPU fan RPM readouts duplicated from the
+    Controls fan section; hidden when no fan channels are available
   - Per-logical-thread CPU loads, aligned in two fixed-width columns
   - All temperature sensors: CPU package/cores, Acer EC sensors, NVMe, Wi-Fi,
     ACPI, thermal zones, and any extra hwmon sensors, colour-coded by
