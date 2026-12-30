@@ -55,16 +55,19 @@ if ! confirm "Remove the CiNitro desklet from Cinnamon?"; then
 fi
 
 # --- desklet ---------------------------------------------------------------
-removed_entries="$(python3 "$DESKLET_TOOL" remove "$DESKLET_UUID")"
-removed_legacy="$(python3 "$DESKLET_TOOL" remove "$LEGACY_DESKLET_UUID")"
-removed_total=$((removed_entries + removed_legacy))
+removed_total="$(python3 "$DESKLET_TOOL" remove "$DESKLET_UUID")"
+for legacy_uuid in "${LEGACY_DESKLET_UUIDS[@]}"; do
+    removed_legacy="$(python3 "$DESKLET_TOOL" remove "$legacy_uuid")"
+    removed_total=$((removed_total + removed_legacy))
+done
 if [ "$removed_total" -gt 0 ]; then
     info "Removed desklet entry from Cinnamon (${removed_total} entry/entries)."
 else
     info "No CiNitro entry was present in Cinnamon's enabled-desklets list."
 fi
 
-for target in "$DESKLET_TARGET" "$LEGACY_DESKLET_TARGET"; do
+for legacy_uuid in "" "${LEGACY_DESKLET_UUIDS[@]}"; do
+    target="${DESKLET_TARGET_ROOT}/${legacy_uuid:-$DESKLET_UUID}"
     if [ -L "$target" ] || [ -d "$target" ] || [ -e "$target" ]; then
         rm -rf "$target"
         info "Removed installed desklet at $target."
@@ -72,7 +75,8 @@ for target in "$DESKLET_TARGET" "$LEGACY_DESKLET_TARGET"; do
 done
 
 if [ "$PURGE_CONFIG" = true ]; then
-    for config_dir in "$DESKLET_CONFIG_DIR" "$LEGACY_DESKLET_CONFIG_DIR"; do
+    for legacy_uuid in "" "${LEGACY_DESKLET_UUIDS[@]}"; do
+        config_dir="${SPICES_CONFIG_DIR}/${legacy_uuid:-$DESKLET_UUID}"
         if [ -d "$config_dir" ]; then
             rm -rf "$config_dir"
         fi

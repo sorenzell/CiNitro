@@ -85,9 +85,9 @@ The interactive installer:
    preserving your other desklets, IDs, and positions.
 5. Saves an install state file so `uninstall.sh` can undo its changes.
 
-If an earlier install used the legacy `nitropulse@local` UUID, the installer
-carries over its desklet entry (ID and position), saved settings, and install
-state automatically, then removes the old copy.
+If an earlier install used the legacy `cinitro@local` or `nitropulse@local`
+UUID, the installer carries over its desklet entry (ID and position), saved
+settings, and install state automatically, then removes the old copy.
 
 ### Options
 
@@ -212,7 +212,7 @@ the telemetry details directly.
 Right-click the desklet → **Configure…**, or run:
 
 ```bash
-xlet-settings desklet cinitro@local -i <instance-id>
+xlet-settings desklet cinitro@sorenzell -i <instance-id>
 ```
 
 | Setting | Default | Notes |
@@ -282,7 +282,7 @@ Notes:
 ├── scripts/
 │   ├── common.sh                 # shared installer helpers
 │   └── cinnamon_desklets.py      # safe enabled-desklets list edits
-├── cinitro@local/             # the Cinnamon desklet (UUID = folder name)
+├── cinitro@sorenzell/            # the Cinnamon desklet (UUID = folder name)
 │   ├── metadata.json
 │   ├── desklet.js                # St/Clutter UI, Cairo sparklines, controls
 │   ├── collector.js              # pure GLib/Gio telemetry + Acer provider

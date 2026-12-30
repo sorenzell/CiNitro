@@ -8,7 +8,7 @@ const System = imports.system;
 const scriptPath = imports.system.programInvocationName || "tests/test_collector.js";
 const scriptAbs = GLib.canonicalize_filename(scriptPath, GLib.get_current_dir());
 const projectDir = GLib.path_get_dirname(GLib.path_get_dirname(scriptAbs));
-const deskletDir = GLib.build_filenamev([projectDir, "cinitro@local"]);
+const deskletDir = GLib.build_filenamev([projectDir, "cinitro@sorenzell"]);
 imports.searchPath.unshift(deskletDir);
 const C = imports.collector;
 

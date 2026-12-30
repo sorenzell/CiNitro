@@ -1,5 +1,5 @@
 {
-    "uuid": "cinitro@local",
+    "uuid": "cinitro@sorenzell",
     "name": "CiNitro",
     "description": "Telemetry and Acer controls for Cinnamon: CPU/GPU/RAM/VRAM monitoring, temperatures, thermal modes, fan control, and battery care via Linuwu-Sense.",
     "version": "1.2.0",

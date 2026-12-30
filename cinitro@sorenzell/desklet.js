@@ -16,7 +16,7 @@ const Settings = imports.ui.settings;
 const St = imports.gi.St;
 const Tooltips = imports.ui.tooltips;
 
-const UUID = "cinitro@local";
+const UUID = "cinitro@sorenzell";
 const MAX_HISTORY = 90;
 const FAN_MIN = 20;
 const FAN_MAX = 100;

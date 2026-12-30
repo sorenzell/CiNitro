@@ -274,14 +274,18 @@ EOF
 }
 
 migrate_legacy_desklet_settings() {
-    local old_file="$LEGACY_DESKLET_CONFIG_DIR/$LEGACY_DESKLET_UUID.json"
-    local new_file="$DESKLET_CONFIG_DIR/$DESKLET_UUID.json"
-    if [ -f "$old_file" ] && [ ! -f "$new_file" ]; then
-        mkdir -p "$DESKLET_CONFIG_DIR"
-        cp -a "$old_file" "$new_file"
-        info "Migrated saved desklet settings from $LEGACY_DESKLET_UUID."
-        return 0
-    fi
+    local old_uuid old_file new_file
+    new_file="$DESKLET_CONFIG_DIR/$DESKLET_UUID.json"
+    [ -f "$new_file" ] && return 1
+    for old_uuid in "${LEGACY_DESKLET_UUIDS[@]}"; do
+        old_file="$SPICES_CONFIG_DIR/$old_uuid/$old_uuid.json"
+        if [ -f "$old_file" ]; then
+            mkdir -p "$DESKLET_CONFIG_DIR"
+            cp -a "$old_file" "$new_file"
+            info "Migrated saved desklet settings from $old_uuid."
+            return 0
+        fi
+    done
     return 1
 }
 
@@ -298,14 +302,24 @@ install_desklet() {
         cp -a "$DESKLET_SOURCE" "$DESKLET_TARGET"
     fi
 
-    local existing entry_id x y migrated
-    if python3 "$DESKLET_TOOL" position "$LEGACY_DESKLET_UUID" >/dev/null 2>&1; then
-        migrated="$(python3 "$DESKLET_TOOL" replace-uuid "$LEGACY_DESKLET_UUID" "$DESKLET_UUID")"
-        entry_id="$(awk '{print $1}' <<< "$migrated")"
-        x="$(awk '{print $2}' <<< "$migrated")"
-        y="$(awk '{print $3}' <<< "$migrated")"
-        info "Migrated Cinnamon desklet entry (ID $entry_id at $x,$y) from $LEGACY_DESKLET_UUID."
+    local existing entry_id x y migrated legacy_uuid had_current=false
+    if python3 "$DESKLET_TOOL" position "$DESKLET_UUID" >/dev/null 2>&1; then
+        had_current=true
     fi
+    for legacy_uuid in "${LEGACY_DESKLET_UUIDS[@]}"; do
+        if python3 "$DESKLET_TOOL" position "$legacy_uuid" >/dev/null 2>&1; then
+            migrated="$(python3 "$DESKLET_TOOL" replace-uuid "$legacy_uuid" "$DESKLET_UUID")"
+            entry_id="$(awk '{print $1}' <<< "$migrated")"
+            x="$(awk '{print $2}' <<< "$migrated")"
+            y="$(awk '{print $3}' <<< "$migrated")"
+            if [ "$had_current" = false ]; then
+                info "Migrated Cinnamon desklet entry (ID $entry_id at $x,$y) from $legacy_uuid."
+                had_current=true
+            else
+                info "Removed duplicate legacy desklet entry for $legacy_uuid."
+            fi
+        fi
+    done
 
     existing="$(python3 "$DESKLET_TOOL" position "$DESKLET_UUID" || true)"
     if [ -n "$existing" ]; then
@@ -349,14 +363,19 @@ install_desklet() {
     POS_X="$x"
     POS_Y="$y"
 
-    if [ -f "$DESKLET_CONFIG_DIR/$DESKLET_UUID.json" ] && [ -d "$LEGACY_DESKLET_CONFIG_DIR" ]; then
-        rm -rf "$LEGACY_DESKLET_CONFIG_DIR"
-        info "Removed legacy settings directory for $LEGACY_DESKLET_UUID."
-    fi
-    if [ -L "$LEGACY_DESKLET_TARGET" ] || [ -d "$LEGACY_DESKLET_TARGET" ] || [ -e "$LEGACY_DESKLET_TARGET" ]; then
-        rm -rf "$LEGACY_DESKLET_TARGET"
-        info "Removed legacy desklet copy for $LEGACY_DESKLET_UUID."
-    fi
+    local legacy_config_dir legacy_target
+    for legacy_uuid in "${LEGACY_DESKLET_UUIDS[@]}"; do
+        legacy_config_dir="$SPICES_CONFIG_DIR/$legacy_uuid"
+        if [ -f "$DESKLET_CONFIG_DIR/$DESKLET_UUID.json" ] && [ -d "$legacy_config_dir" ]; then
+            rm -rf "$legacy_config_dir"
+            info "Removed legacy settings directory for $legacy_uuid."
+        fi
+        legacy_target="$DESKLET_TARGET_ROOT/$legacy_uuid"
+        if [ -L "$legacy_target" ] || [ -d "$legacy_target" ] || [ -e "$legacy_target" ]; then
+            rm -rf "$legacy_target"
+            info "Removed legacy desklet copy for $legacy_uuid."
+        fi
+    done
 }
 
 # ---------------------------------------------------------------------------
