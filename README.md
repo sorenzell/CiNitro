@@ -1,95 +1,88 @@
 # CiNitro
 
-**Telemetry and Acer controls for the Cinnamon desktop.**
+**A native Cinnamon desktop desklet for hardware telemetry and Acer Nitro/Predator controls.**
 
-CiNitro is a native Cinnamon desklet that combines a compact hardware monitor
-with NitroSense-style controls for supported Acer Nitro and Predator laptops:
+CiNitro is a small, always-available desktop widget. It shows CPU, GPU, RAM,
+and VRAM activity as compact cards or minimal rings. On supported Acer
+Nitro/Predator laptops with Linuwu-Sense it also provides thermal modes, fan
+control, and battery care.
 
-- CPU / GPU load, temperature, clocks, power draw, and rolling sparklines
-- RAM / VRAM usage and swap
-- Two layouts: **Detailed cards** with sparklines and meters, or **Minimal
-  rings** — open load gauges with no plots, arranged either **4 in a row**
-  (CPU GPU RAM VRAM) or **2×2 square** (CPU RAM / GPU VRAM); expanded details
-  always use 4 in a row. When the NVIDIA GPU is asleep, GPU/VRAM rings hide
-  and the collapsed desklet compacts to two rings (CPU + RAM) while staying
-  anchored inside the monitor work area.
-- Every hwmon and thermal-zone temperature sensor, including Linuwu-Sense's
-  Acer CPU/GPU/external EC sensors
-- Acer thermal modes reported by the firmware: **Eco, Quiet, Balanced,
-  Performance**, plus **Turbo** where exposed (`low-power`, `quiet`, `balanced`,
-  `balanced-performance`, `performance`)
-- Automatic AC/battery profile switching with separately remembered AC and
-  battery modes
-- Fan control: **Auto, Max, Custom CPU/GPU duty**, plus live fan RPM
-- Battery care: **80% charge limiter** and **keyboard backlight timeout**
-- Works with the desktop: native desklet layer, Show Desktop, dragging, snapping
+- **Telemetry:** CPU/GPU/RAM/VRAM loads, temperatures, clocks, power, fan RPM,
+  and all detected hardware sensors
+- **Layouts:** Detailed cards with sparklines, or Minimal rings in Row or
+  Square arrangement
+- **Acer controls (optional):** thermal mode, fan control, battery limiter,
+  backlight timeout, and automatic AC/battery profile switching
+- **Works without the driver:** install telemetry-only on any Cinnamon machine;
+  unavailable controls are hidden automatically
 
-Unsupported controls are hidden automatically. Without the optional driver,
-CiNitro still works as a telemetry-only desklet.
+## Screenshots
 
-![Compact view](docs/screenshots/compact.png)
+### Controls
 
-Minimal rings layout, selectable from **OPTIONS** in the header:
+![Controls tab](docs/screenshots/controls.png)
 
-![Minimal rings view](docs/screenshots/minimal.png)
+### Telemetry
 
-Two ring arrangements are available from **OPTIONS → Ring layout**:
+![Telemetry tab](docs/screenshots/telemetry.png)
 
-```text
-Row (4 across):  CPU  GPU  RAM  VRAM
-Square (2×2):    CPU  RAM
-                 GPU  VRAM
-```
+### Minimized states
 
-Expanded details always switch the rings to the 4-in-a-row layout. Square mode keeps the same small ring diameter and uses a compact square card with compact header (about 205×213 px at width setting 370).
-
-![Minimal rings square layout](docs/screenshots/minimal-square.png)
-
-When the NVIDIA GPU is runtime-suspended, the GPU/VRAM rings hide and the
-collapsed desklet compacts to CPU + RAM rings. Resizing is edge-anchored so it
-stays inside the current monitor’s work area (including right-edge and bottom
-placements):
-
-![Minimal rings with GPU asleep](docs/screenshots/minimal-sleep.png)
+| Detailed cards | Minimal rings — Row |
+|---|---|
+| ![Detailed cards](docs/screenshots/compact.png)<br>Detailed cards | ![Minimal rings](docs/screenshots/minimal.png)<br>Minimal rings — Row |
+| ![Minimal rings square layout](docs/screenshots/minimal-square.png)<br>Minimal rings — Square | ![Minimal rings with GPU asleep](docs/screenshots/minimal-sleep.png)<br>GPU asleep (CPU + RAM) |
 
 ## Requirements
 
 - Linux with **Cinnamon 6.x** (developed on Cinnamon 6.6 / Linux Mint 22.3)
-- `bash`, `python3`, `gsettings` for installation
-- For Acer controls:
+- `bash`, `python3`, and `gsettings` for installation
+- For **NVIDIA telemetry:** the NVIDIA driver and `nvidia-smi`
+- For **Acer controls:**
   - A laptop supported by [Linuwu-Sense](https://github.com/0x7375646F/Linuwu-Sense)
-    (the Acer Nitro ANV15-51 is supported)
-  - Matching kernel headers, `dkms`, `make`, `gcc`, `git`, and network access
-  - `sudo` access; the installer calls `sudo` only for system steps
-- For NVIDIA telemetry: `nvidia-smi` (NVIDIA driver). Other GPUs simply show
-  as unavailable for now.
+    (Acer Nitro ANV15-51 is supported)
+  - Matching kernel headers, `dkms`, `make`, `gcc`, `git`, network access, and
+    `sudo` access
+
+Other GPUs currently show as unavailable. CiNitro telemetry still works on
+machines without Acer controls.
 
 ## Installation
 
-Do **not** run the whole installer with `sudo`; run it as your desktop user and
-let it ask for your password when needed.
+Run the installer as your normal desktop user, **not** with `sudo`. It asks for
+your password only for system steps.
+
+### With Acer controls
 
 ```bash
-git clone <repository-url> cinitro
+git clone https://github.com/sorenzell/CiNitro.git cinitro
 cd cinitro
 ./install.sh
 ```
 
-The interactive installer:
+The installer:
 
 1. Offers to install the pinned **Linuwu-Sense** kernel module via DKMS.
-2. **Warns, then disables and masks `power-profiles-daemon` (PPD)** — required
-   whenever Acer controls are installed; see below.
-3. Sets group permissions for the Acer control files.
-4. Copies the desklet into Cinnamon's user desklet folder and registers it,
-   preserving your other desklets, IDs, and positions.
-5. Saves an install state file so `uninstall.sh` can undo its changes.
+2. Sets group permissions for the Acer control files.
+3. Disables and masks **power-profiles-daemon (PPD)** when Acer controls are
+   installed, because both programs write the same thermal profile.
+4. Copies the desklet into Cinnamon's user desklet folder, registers it, and
+   preserves other desklets, IDs, and positions.
+5. Saves install state so `./uninstall.sh` can undo its changes.
 
 If an earlier install used the legacy `cinitro@local` or `nitropulse@local`
-UUID, the installer carries over its desklet entry (ID and position), saved
-settings, and install state automatically, then removes the old copy.
+UUID, the installer migrates its entry, settings, and state automatically.
 
-### Options
+### Telemetry only (no driver or PPD changes)
+
+```bash
+./install.sh --skip-driver
+```
+
+Use this on non-Acer machines, or when you only want hardware monitoring. The
+CONTROLS tab stays hidden and PPD is not touched.
+
+### Installer options
 
 ```text
 --yes             Accept the driver installation prompt non-interactively
@@ -99,120 +92,79 @@ settings, and install state automatically, then removes the old copy.
 --help            Show help
 ```
 
-If you are installing on a machine without Acer controls, use:
-
-```bash
-./install.sh --skip-driver
-```
-
-### PPD requirement
-
-When Linwu-Sense is active, both PPD and CiNitro can write Acer thermal
-modes through the same kernel interface. Leaving PPD running would let it
-overwrite CiNitro's thermal-mode selection and show a conflicting mode in
-Cinnamon's panel, so **disabling PPD is required for CiNitro's Acer
-controls**. There is no option to keep PPD enabled while installing them.
-
-After showing a warning, the installer runs:
-
-```bash
-sudo systemctl disable --now power-profiles-daemon.service
-sudo systemctl mask power-profiles-daemon.service
-sudo systemctl stop power-profiles-daemon.service
-```
-
-**What changes:** Cinnamon's panel *Power Modes* menu (powered by PPD) goes
-away, and CiNitro becomes the only controller of Acer thermal modes.
-
-- If PPD is not installed or is already masked, the installer leaves it alone.
-- If you want a **telemetry-only** desklet with PPD still running, use
-  `./install.sh --skip-driver` (or decline the driver prompt). CiNitro then
-  hides the CONTROLS tab and never touches PPD.
-- If the driver is installed but PPD masking fails, installation stops before
-  the desklet is registered.
-
-`./uninstall.sh` restores PPD automatically if CiNitro disabled it. To undo
-it manually:
-
-```bash
-sudo systemctl unmask power-profiles-daemon.service
-sudo systemctl enable --now power-profiles-daemon.service
-```
+> **PPD note:** On supported Acer laptops, CiNitro's Acer controls require
+> PPD to be disabled. `./uninstall.sh` restores PPD automatically. See
+> [Power-profiles-daemon (PPD)](#power-profiles-daemon-ppd) for details.
 
 ## Using CiNitro
 
-The header has an **OPTIONS** drop-down and a **DETAILS** button:
+- **OPTIONS** in the header switches between **Detailed cards** and
+  **Minimal rings**, changes the ring layout (**Row** or **Square**), and opens
+  **Configure…**. The menu is fully clickable outside the card bounds.
+- **DETAILS** expands or collapses the desklet. Expanded view opens
+  **CONTROLS** by default, or **TELEMETRY** when Acer controls are unavailable;
+  the button changes to **LESS ▴**.
+- A thermal-mode badge appears in the header when Acer controls are available.
+- When the NVIDIA GPU is runtime-suspended, GPU/VRAM rings hide and the
+  collapsed desklet compacts to CPU + RAM rings without polling `nvidia-smi`.
 
-- **OPTIONS** — switch between **Detailed cards** and **Minimal rings**, choose
-  **Ring layout: Row / Square**, or open **Configure…**. The menu is fully
-  clickable outside the card bounds and closes when clicking elsewhere.
-- **DETAILS** — expand or collapse controls and telemetry. Expanding opens the
-  **CONTROLS** tab by default (or **TELEMETRY** when Acer controls are
-  unavailable); while expanded the button reads **LESS ▴**.
+Without Acer controls the tab bar is hidden and **TELEMETRY** opens directly.
 
-A thermal-mode badge appears in the header when Acer controls are available.
+## Details and reference
 
-- **Layouts**
-  - **Detailed cards** (default): CPU / GPU / RAM cards with rolling sparklines,
-    live loads, temperatures, clocks, VRAM meter, and fan RPM.
-  - **Remembered collapsed positions:** each collapsed state keeps its own
-    top-left position (`detailed`, `minimal-row`, `minimal-square`, and
-    `minimal-sleep`), stored in `~/.config/cinitro/positions.json`. Dragging
-    updates the current state; switching states moves to that state’s saved
-    spot (clamped to the monitor work area), and automatic resizing never
-    overwrites saved positions. Collapsing from expanded returns to the saved
-    position for that state.
-  - **Minimal rings**: open circular load gauges — no plots. Each ring's arc
-    shows load or usage; the centre shows CPU/GPU temperature and RAM/VRAM
-    used in GB. Collapsed layouts can be arranged **Row** (4 across, CPU GPU
-    RAM VRAM) or **Square** (2×2: CPU RAM / GPU VRAM, same small rings in a
-    compact square card). When details are
-    expanded, rings always use the **4-in-a-row** layout above the details.
-    When the GPU is runtime-suspended, GPU/VRAM are hidden and the collapsed
-    view compacts to balanced **CPU + RAM** rings with a compact header while
-    keeping **CINITRO**, the thermal badge, **OPTIONS**, and **DETAILS**
-    visible. Width/height changes are anchored to the nearest horizontal/vertical
-    edge of the monitor work area, so placements near the right side or bottom
-    stay on screen; user drags become the new anchor and automatic shifts are
-    not persisted. Opening **DETAILS** expands below the ring row at the
-    configured width.
-- **CONTROLS** tab
-  - **Thermal mode:** firmware-reported modes — **Eco**, **Quiet**, **Balanced**,
-    **Performance**, plus **Turbo** on models that expose it. On battery, only
-    Eco and Balanced remain enabled; the firmware rejects Quiet, Performance,
-    and Turbo until AC power is connected.
-  - **Power-source switching:** enabled by default. On startup, CiNitro applies
-    the remembered mode for the current power source and writes it once so the
-    badge, kernel driver, and firmware state agree (some EC-based Acer models
-    otherwise report a cached default after boot). When AC is unplugged while
-    an AC-only mode is active, CiNitro waits for the power state to settle
-    (about one polling interval) and switches to the remembered battery mode
-    (Balanced by default). When AC returns, it restores the remembered AC mode.
-    A transient status line explains each automatic switch. During normal
-    operation, modes that are already battery-safe are left untouched. This
-    can be disabled in settings.
-  - **Fan control:** Auto / Max / Custom modes. In Auto and Max the header
-    shows a live `CPU … · GPU … RPM` summary and the slider rows are hidden.
-    Choosing Custom reveals one draggable slider per fan, shown alongside its
-    duty percentage and live RPM. Sliders cover 20–100% in 5% steps and the
-    scroll wheel steps by 5%. Changing to Eco or Quiet can reset fans to Auto;
-    the widget follows the hardware.
-  - **Battery care:** battery percentage / AC state, *Limit charge to 80%*,
-    and *Backlight timeout (30 s)* when exposed by the driver.
-  - Errors such as missing permissions or a firmware rejection appear in a
-    transient status line.
-- **TELEMETRY** tab
-  - **Power consumption:** CPU package and GPU wattage, plus platform (`psys`)
-    when the firmware exposes a plausible value
-  - **Fan speeds:** read-only CPU and GPU fan RPM readouts duplicated from the
-    Controls fan section; hidden when no fan channels are available
-  - Per-logical-thread CPU loads, aligned in two fixed-width columns
-  - All temperature sensors: CPU package/cores, Acer EC sensors, NVMe, Wi-Fi,
-    ACPI, thermal zones, and any extra hwmon sensors, colour-coded by
-    temperature and aligned in two fixed-width columns
+### Layouts and remembered positions
 
-When no Acer controls are available, the tabs are hidden and expanding shows
-the telemetry details directly.
+- **Detailed cards** (default): CPU, GPU, and RAM cards with live values,
+  rolling sparklines, clocks, VRAM meter, and fan RPM.
+- **Minimal rings:** open circular load gauges without plots. Each ring's arc
+  shows load or usage; the center shows CPU/GPU temperature and RAM/VRAM used
+  in GB.
+  - **Row:** CPU GPU RAM VRAM (4 across).
+  - **Square:** 2×2 layout, CPU RAM / GPU VRAM, using the same small ring
+    diameter.
+  - Expanded details always use the 4-in-a-row arrangement.
+- **Remembered collapsed positions:** each collapsed state (`detailed`,
+  `minimal-row`, `minimal-square`, `minimal-sleep`) keeps its own top-left
+  position in `~/.config/cinitro/positions.json`. Dragging updates the current
+  state. Switching states returns to that state's saved spot, clamped to the
+  monitor work area. Resizing is edge-anchored so the widget stays on screen,
+  including near right and bottom edges. Automatic shifts never overwrite saved
+  positions.
+
+### Controls tab
+
+Available only when Acer controls are detected.
+
+- **Thermal mode:** firmware-reported modes — **Eco**, **Quiet**, **Balanced**,
+  **Performance**, plus **Turbo** on models that expose it. On battery only Eco
+  and Balanced remain enabled; the firmware rejects the AC-only modes.
+- **Power-source switching:** enabled by default. On startup CiNitro applies the
+  remembered mode for the current power source and writes it once so the badge,
+  kernel driver, and firmware state agree. When AC is unplugged while an
+  AC-only mode is active, CiNitro waits for power to settle and switches to the
+  remembered battery mode. When AC returns it restores the remembered AC mode.
+  Modes already safe for battery are left untouched during normal operation.
+- **Fan control:** Auto / Max / Custom. Auto and Max show a live
+  `CPU … · GPU … RPM` summary. Custom reveals one draggable slider per fan
+  (20–100% in 5% steps, scroll wheel steps by 5%). Changing to Eco or Quiet can
+  reset fans to Auto in the driver; the widget follows the hardware.
+- **Battery care:** battery percentage / AC state, *Limit charge to 80%*, and
+  *Backlight timeout (30 s)* when exposed by the driver.
+- Missing permissions or firmware rejections appear in a transient status line.
+
+Fan sliders appear only while Custom mode is active:
+
+![Custom fan sliders](docs/screenshots/custom-fans.png)
+
+### Telemetry tab
+
+- **Power consumption:** CPU package and GPU wattage, plus platform (`psys`)
+  when the firmware exposes a plausible value.
+- **Fan speeds:** read-only CPU and GPU fan RPM readouts duplicated from the
+  Controls fan section; hidden when no fan channels are available.
+- **CPU threads:** per-logical-thread loads in two fixed-width columns.
+- **Temperature sensors:** CPU package/cores, Acer EC sensors, NVMe, Wi-Fi,
+  ACPI, thermal zones, and any extra hwmon sensors, color-coded by temperature.
 
 ### Settings
 
@@ -224,10 +176,10 @@ xlet-settings desklet cinitro@sorenzell -i <instance-id>
 
 | Setting | Default | Notes |
 |---|---|---|
-| Expanded view | off | Opened/collapsed by the **DETAILS** button; opens CONTROLS by default |
+| Expanded view | off | Opened/collapsed by **DETAILS**; opens CONTROLS by default |
 | Layout | Detailed cards | Detailed cards with plots, or minimal rings without plots |
-| Minimal ring layout | Row (4 across) | Collapsed minimal rings: Row or compact Square (2×2, small rings); expanded details always use Row |
-| Refresh interval | 1.0 s | 0.5–5 s; GPU polling is asynchronous and slows when collapsed (2× detailed, 4× rings-only, minimums 2 s / 4 s) |
+| Minimal ring layout | Row (4 across) | Collapsed minimal rings: Row or compact Square (2×2); expanded details always use Row |
+| Refresh interval | 1.0 s | 0.5–5 s; GPU polling slows when collapsed (2× detailed, 4× rings-only, minimums 2 s / 4 s) |
 | Temperature unit | Celsius | Fahrenheit converts the display only |
 | List all temperature sensors in Telemetry tab | on | Shortens the telemetry panel when off |
 | Custom CPU / GPU fan duty | 40% | Slider positions for Custom mode; updated when sliders move |
@@ -237,15 +189,40 @@ xlet-settings desklet cinitro@sorenzell -i <instance-id>
 | Widget width | 380 px | 320–560 px content width |
 | Background opacity | 88% | 40–100% |
 
-![Controls tab](docs/screenshots/controls.png)
+### Power-profiles-daemon (PPD)
 
-Fan sliders appear only while Custom mode is active:
+When Linuwu-Sense is active, both PPD and CiNitro can write Acer thermal modes
+through `/sys/firmware/acpi/platform_profile`. Leaving PPD running would let it
+overwrite CiNitro's selection and show a conflicting mode in Cinnamon's panel,
+so **disabling PPD is required for CiNitro's Acer controls**. There is no option
+to keep PPD enabled while installing them.
 
-![Custom fan sliders](docs/screenshots/custom-fans.png)
+After showing a warning, the installer runs:
 
-![Telemetry tab](docs/screenshots/telemetry.png)
+```bash
+sudo systemctl disable --now power-profiles-daemon.service
+sudo systemctl mask power-profiles-daemon.service
+sudo systemctl stop power-profiles-daemon.service
+```
 
-## Data sources
+Cinnamon's panel *Power Modes* menu goes away and CiNitro becomes the only
+controller of the Acer thermal modes.
+
+- If PPD is not installed or is already masked, the installer leaves it alone.
+- For a telemetry-only desklet with PPD still running, use
+  `./install.sh --skip-driver` (or decline the driver prompt).
+- If the driver is installed but PPD masking fails, installation stops before
+  registering the desklet.
+
+`./uninstall.sh` restores PPD automatically if CiNitro disabled it. To undo it
+manually:
+
+```bash
+sudo systemctl unmask power-profiles-daemon.service
+sudo systemctl enable --now power-profiles-daemon.service
+```
+
+### Data sources
 
 | Metric | Source |
 |---|---|
@@ -253,7 +230,7 @@ Fan sliders appear only while Custom mode is active:
 | CPU model / frequency | `/proc/cpuinfo`, `cpufreq/scaling_cur_freq` (with `cpu MHz` fallback) |
 | RAM / swap | `/proc/meminfo` (`used = MemTotal - MemAvailable`) |
 | CPU / board temperatures | `/sys/class/hwmon/hwmon*/temp*_input` + labels, `/sys/class/thermal/thermal_zone*` |
-| NVIDIA GPU | async `nvidia-smi --query-gpu=… --format=csv,noheader,nounits`, only while the dGPU is awake (PCI `power/runtime_status`), at the active expanded/collapsed cadence |
+| NVIDIA GPU | async `nvidia-smi --query-gpu=… --format=csv,noheader,nounits`, only while the dGPU is awake (PCI `power/runtime_status`) |
 | Acer thermal modes | `/sys/firmware/acpi/platform_profile` |
 | Acer fan control / battery care | Linuwu-Sense `nitro_sense/` or `predator_sense/` attributes |
 | CPU / GPU fan RPM | hwmon `fan1_input` / `fan2_input` from Linuwu-Sense |
@@ -268,19 +245,17 @@ Notes:
   power limit, and fan speed on some laptop GPUs) are omitted.
 - CPU package power comes from the Intel RAPL `package-*` counter; platform
   power uses `psys` when the firmware reports a plausible value (at least the
-  CPU package reading). Some laptops expose an unreliable `psys` counter that
-  reads below package power, so CiNitro hides it instead of showing a
-  misleading total.
+  CPU package reading). Unreliable `psys` values are hidden.
 - Polling `nvidia-smi` wakes the dGPU, so CiNitro checks the NVIDIA PCI
-  device's `power/runtime_status` and does not poll while it is runtime-suspended;
-  GPU fields show `asleep` until an application wakes the GPU. Collapsed layouts
-  poll more slowly and pause after idle samples so the dGPU can suspend again.
-  You can also raise the refresh interval when running on battery.
+  device's `power/runtime_status` and does not poll while it is
+  runtime-suspended; GPU fields show `asleep` until an application wakes it.
+  Collapsed layouts poll more slowly and pause after idle samples so the dGPU
+  can suspend again. Raising the refresh interval also helps on battery.
 - Acer controls are capability-detected from sysfs. Missing controls show as
   unavailable instead of breaking the widget.
 - GPU TGP unlocking / GPU overclocking is not implemented.
 
-## How it works
+### How it works
 
 ```text
 .
@@ -304,7 +279,7 @@ Notes:
 
 - `collector.js` has **no St/Clutter imports**, so it runs directly under `cjs`
   in the test suite outside Cinnamon.
-- The widget reads telemetry synchronously each tick and polls `nvidia-smi`
+- Telemetry is read synchronously each tick; `nvidia-smi` is polled
   asynchronously so the Cinnamon UI thread never blocks on subprocesses.
   Sensor/fan discovery is cached, hidden layout sections are not updated, and
   unchanged labels/styles are left untouched to keep idle CPU usage low.
@@ -326,12 +301,12 @@ write access (`0660 root:linuwu_sense`) through
   (`0440 root:linuwu_sense`, read-only)
 
 If you were just added to `linuwu_sense`, log out and back in once so Cinnamon
-inherits the group. Until then, controls read correctly but writes report
-`Permission denied` and RAPL wattage appears as `— W`. RAPL files are root-only
-(`0400`) on many kernels, so without the read permission the power section
-simply hides the unavailable CPU/platform values; GPU power still works.
+inherits the group. Until then controls read correctly but writes report
+`Permission denied` and RAPL wattage appears as `— W`. Without RAPL read
+permission the power section hides unavailable CPU/platform values while GPU
+power still works.
 
-## Tests
+### Tests
 
 ```bash
 cjs tests/test_collector.js
@@ -342,7 +317,7 @@ thresholds, NVIDIA CSV parsing (including `[N/A]` and multi-GPU rows), sensor
 selection, Acer profile/fan helpers, an in-memory fake sysfs tree for
 `AcerProvider` read/write/error paths, and a real-system collector pass.
 
-## Troubleshooting
+### Troubleshooting
 
 | Symptom | Fix |
 |---|---|
@@ -355,16 +330,16 @@ selection, Acer profile/fan helpers, an in-memory fake sysfs tree for
 | GPU shows unavailable | Install/check the NVIDIA driver so `nvidia-smi` works. |
 | Cinnamon logs module errors after update | Restart Cinnamon or log out/in. Desklet JavaScript is reloaded, but `collector.js` is cached by Cinnamon's module loader. |
 
-## Uninstall
+### Uninstall
 
 ```bash
 ./uninstall.sh
 ```
 
-The uninstaller removes only CiNitro from Cinnamon's enabled list, removes
-the installed desklet copy, restores `power-profiles-daemon` if CiNitro
-disabled it, and asks before removing Linwu-Sense whenever the driver is
-present (including when it was installed outside this script).
+The uninstaller removes only CiNitro from Cinnamon's enabled list, removes the
+installed desklet copy, restores `power-profiles-daemon` if CiNitro disabled it,
+and asks before removing Linuwu-Sense whenever the driver is present (including
+when installed outside this script).
 
 ```text
 --yes             Don't ask confirmation questions
@@ -373,10 +348,9 @@ present (including when it was installed outside this script).
 --purge-config    Also delete saved CiNitro desklet settings and remembered positions
 ```
 
-## Credits and license
+### Credits and license
 
-- CiNitro is released under the **MIT License**; see
-  [`LICENSE`](LICENSE).
+- CiNitro is released under the **MIT License**; see [`LICENSE`](LICENSE).
 - Acer hardware controls depend on
   [Linuwu-Sense](https://github.com/0x7375646F/Linuwu-Sense), an independent
   GPL-3.0 project installed separately by `install.sh`; it is not bundled in
