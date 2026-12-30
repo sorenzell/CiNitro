@@ -731,6 +731,9 @@ function GpuPoller(command, options) {
     this._runtimeStatusPath = Object.prototype.hasOwnProperty.call(this.options, "runtimeStatusPath")
         ? this.options.runtimeStatusPath
         : undefined;
+    this._proc = null;
+    this._timeoutId = 0;
+    this._cancelCurrent = null;
 }
 
 GpuPoller.prototype.runtimeState = function () {
@@ -749,11 +752,13 @@ GpuPoller.prototype.poll = function (callback) {
     if (this._busy) return false;
     this._busy = true;
 
-    const argv = [
-        this._command,
-        "--query-gpu=" + NVIDIA_FIELDS.join(","),
-        "--format=csv,noheader,nounits",
-    ];
+    const argv = (Array.isArray(this.options.argv) && this.options.argv.length)
+        ? this.options.argv.slice()
+        : [
+            this._command,
+            "--query-gpu=" + NVIDIA_FIELDS.join(","),
+            "--format=csv,noheader,nounits",
+        ];
 
     let proc;
     try {
@@ -767,8 +772,58 @@ GpuPoller.prototype.poll = function (callback) {
         return false;
     }
 
-    proc.communicate_utf8_async(null, null, (p, res) => {
+    this._proc = proc;
+    let finished = false;
+    const done = (gpus, error) => {
+        if (finished) return;
+        finished = true;
+        if (this._timeoutId) {
+            GLib.source_remove(this._timeoutId);
+            this._timeoutId = 0;
+        }
+        this._proc = null;
         this._busy = false;
+        this._cancelCurrent = null;
+        callback(gpus, error);
+    };
+    this._cancelCurrent = () => {
+        if (finished) return;
+        finished = true;
+        if (this._timeoutId) {
+            GLib.source_remove(this._timeoutId);
+            this._timeoutId = 0;
+        }
+        const p = this._proc;
+        this._proc = null;
+        this._busy = false;
+        this._cancelCurrent = null;
+        if (p) {
+            try {
+                p.force_exit();
+            } catch (e) {
+                // Process already gone.
+            }
+        }
+    };
+
+    const timeoutMs = Math.max(50, Number(this.options.pollTimeoutMs) || 15000);
+    this._timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
+        this._timeoutId = 0;
+        if (finished) return false;
+        const p = this._proc;
+        if (p) {
+            try {
+                p.force_exit();
+            } catch (e) {
+                // Process already gone.
+            }
+        }
+        done([], "unavailable");
+        return false;
+    });
+
+    proc.communicate_utf8_async(null, null, (p, res) => {
+        if (finished) return;
         let gpus = [];
         let error = null;
         try {
@@ -783,9 +838,22 @@ GpuPoller.prototype.poll = function (callback) {
             gpus = [];
             error = "unavailable";
         }
-        callback(gpus, error);
+        done(gpus, error);
     });
     return true;
+};
+
+GpuPoller.prototype.cancel = function () {
+    if (this._cancelCurrent) {
+        this._cancelCurrent();
+        return;
+    }
+    if (this._timeoutId) {
+        GLib.source_remove(this._timeoutId);
+        this._timeoutId = 0;
+    }
+    this._proc = null;
+    this._busy = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -872,6 +940,7 @@ function acerPowerTransition(input) {
         reason: null,
         rememberAc: null,
         rememberBattery: null,
+        forceWrite: false,
     };
     if (onAc === null || current === null) return result;
 
@@ -879,12 +948,35 @@ function acerPowerTransition(input) {
         choices.indexOf(current) !== -1;
     if (!currentSupported) return result;
 
-    if (onAc === true) {
-        if (wasOnAc === null) {
-            // First stable sample on AC: adopt whatever the firmware booted with.
-            result.rememberAc = current;
+    if (wasOnAc === null) {
+        // First stable sample after startup. On some EC-based Acer models the
+        // kernel driver reports a cached default instead of reading the real
+        // hardware mode after boot. Apply the remembered mode for the current
+        // power source and force the write even when the reported mode already
+        // matches, so hardware, kernel state, and the header badge agree.
+        if (onAc === true) {
+            const restore = pickAcerProfile([lastAc, "balanced"], choices, false);
+            if (restore) {
+                result.rememberAc = restore;
+                result.target = restore;
+                result.reason = "ac-initial";
+                result.forceWrite = true;
+            }
             return result;
         }
+
+        const target = pickAcerProfile([lastBattery, "balanced", "low-power"], choices, true);
+        if (!acerProfileAllowed(current, false)) result.rememberAc = current;
+        if (target) {
+            result.rememberBattery = target;
+            result.target = target;
+            result.reason = "battery-initial";
+            result.forceWrite = true;
+        }
+        return result;
+    }
+
+    if (onAc === true) {
         if (wasOnAc === false) {
             const restore = pickAcerProfile([lastAc, "balanced"], choices, false);
             if (restore) {
@@ -898,14 +990,14 @@ function acerPowerTransition(input) {
         return result;
     }
 
-    // On battery. A mode that is already battery-safe is kept untouched; the
-    // remembered battery profile stays whatever the user configured or picked.
+    // On battery. During normal operation a mode that is already battery-safe
+    // is kept untouched; the remembered battery profile stays whatever the
+    // user configured or picked.
     if (acerProfileAllowed(current, false)) return result;
 
-    // Current mode is AC-only (Quiet / Performance / Turbo). Only react to a
-    // real initial sample or an AC -> battery transition, never retry on every
-    // steady-state tick.
-    if (wasOnAc !== null && wasOnAc !== true) return result;
+    // Current mode is AC-only (Quiet / Performance / Turbo). Only react to an
+    // AC -> battery transition, never retry on every steady-state tick.
+    if (wasOnAc !== true) return result;
 
     result.rememberAc = current;
     const target = pickAcerProfile([lastBattery, "balanced", "low-power"], choices, true);
@@ -913,7 +1005,7 @@ function acerPowerTransition(input) {
         result.rememberBattery = target;
         if (target !== current) {
             result.target = target;
-            result.reason = wasOnAc === true ? "ac-unplugged" : "battery-initial";
+            result.reason = "ac-unplugged";
         }
     }
     return result;
@@ -1244,6 +1336,10 @@ TelemetryCollector.prototype.pollGpu = function (callback) {
 
 TelemetryCollector.prototype.gpuRuntimeState = function () {
     return this.gpuPoller.runtimeState();
+};
+
+TelemetryCollector.prototype.destroy = function () {
+    this.gpuPoller.cancel();
 };
 
 function cToF(celsius) {

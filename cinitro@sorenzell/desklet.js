@@ -10,7 +10,6 @@ const Desklet = imports.ui.desklet;
 const Gettext = imports.gettext;
 const GLib = imports.gi.GLib;
 const Main = imports.ui.main;
-const Mainloop = imports.mainloop;
 const Pango = imports.gi.Pango;
 const Settings = imports.ui.settings;
 const St = imports.gi.St;
@@ -137,7 +136,18 @@ class Sparkline {
         this.rgb = rgb;
         this.maxSamples = maxSamples;
         this.values = [];
-        this.area.connect("repaint", this._repaint.bind(this));
+        this._repaintId = this.area.connect("repaint", this._repaint.bind(this));
+    }
+
+    disconnect() {
+        if (this._repaintId) {
+            try {
+                this.area.disconnect(this._repaintId);
+            } catch (e) {
+                // Actor or handler already gone.
+            }
+            this._repaintId = 0;
+        }
     }
 
     push(value) {
@@ -229,7 +239,18 @@ class Meter {
         this.rgb = rgb;
         this.colorSelector = colorSelector || null;
         this.pct = null;
-        this.area.connect("repaint", this._repaint.bind(this));
+        this._repaintId = this.area.connect("repaint", this._repaint.bind(this));
+    }
+
+    disconnect() {
+        if (this._repaintId) {
+            try {
+                this.area.disconnect(this._repaintId);
+            } catch (e) {
+                // Actor or handler already gone.
+            }
+            this._repaintId = 0;
+        }
     }
 
     setValue(pct) {
@@ -278,7 +299,18 @@ class RingGauge {
         this.area = area;
         this.rgb = rgb;
         this.pct = null;
-        this.area.connect("repaint", this._repaint.bind(this));
+        this._repaintId = this.area.connect("repaint", this._repaint.bind(this));
+    }
+
+    disconnect() {
+        if (this._repaintId) {
+            try {
+                this.area.disconnect(this._repaintId);
+            } catch (e) {
+                // Actor or handler already gone.
+            }
+            this._repaintId = 0;
+        }
     }
 
     setValue(pct) {
@@ -343,9 +375,39 @@ class FanSlider {
         this._motionId = 0;
         this._device = null;
 
-        this.area.connect("repaint", this._repaint.bind(this));
-        this.area.connect("button-press-event", this._onPress.bind(this));
-        this.area.connect("scroll-event", this._onScroll.bind(this));
+        this._repaintId = this.area.connect("repaint", this._repaint.bind(this));
+        this._pressId = this.area.connect("button-press-event", this._onPress.bind(this));
+        this._scrollId = this.area.connect("scroll-event", this._onScroll.bind(this));
+    }
+
+    disconnect() {
+        if (this._releaseId) {
+            try {
+                this.area.disconnect(this._releaseId);
+            } catch (e) {}
+            this._releaseId = 0;
+        }
+        if (this._motionId) {
+            try {
+                this.area.disconnect(this._motionId);
+            } catch (e) {}
+            this._motionId = 0;
+        }
+        if (this._device) {
+            try {
+                this._device.ungrab();
+            } catch (e) {}
+            this._device = null;
+        }
+        this._dragging = false;
+        for (const key of ["_repaintId", "_pressId", "_scrollId"]) {
+            if (this[key]) {
+                try {
+                    this.area.disconnect(this[key]);
+                } catch (e) {}
+                this[key] = 0;
+            }
+        }
     }
 
     _snap(value) {
@@ -507,6 +569,9 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._destroyed = false;
         this._timerId = null;
         this._statusTimerId = null;
+        this._lastTickAt = 0;
+        this._watchdogIds = [];
+        this._repaintIdlePending = false;
         this._lastSnapshot = null;
         this._lastGpu = null;
         this._lastPower = null;
@@ -529,7 +594,10 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._fanDutyGpu = 40;
 
         this._ringCells = {};
+        this._ringRows = null;
         this._ringSig = null;
+        this._compactWidth = 0;
+        this._compactWidthDirty = false;
         this._headerRow = null;
         this._anchorTimerId = 0;
         this._clampTimerId = 0;
@@ -539,6 +607,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._autoOffsetX = 0;
         this._autoOffsetY = 0;
         this._initialClampDone = false;
+        this._initialPositioned = false;
         this._savedPositions = {};
         this._positionedStateKey = null;
         this._pendingSaveAfterSettle = false;
@@ -553,13 +622,17 @@ class CiNitroDesklet extends Desklet.Desklet {
             vram: { pct: null, text: "— GB", color: COLOR_MUTED },
         };
         this._dropdowns = null;
+        this._dropdownBackdrop = null;
         this._openDropdown = null;
+        this._dropdownModalActive = false;
         this._outsideClickId = 0;
         this._focusWindowChangedId = 0;
         this._layoutItems = null;
         this._ringLayoutItems = null;
         this._detailsButton = null;
         this._detailsLabel = null;
+        this._detailsTooltip = null;
+        this._optionsTooltip = null;
 
         this._powerWasOnAc = null;
         this._powerPendingOnAc = null;
@@ -588,7 +661,9 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._applyRootStyle();
         this._applyLayout();
         this._applyExpanded();
+        this._lastTickAt = Date.now();
         this._scheduleNext(350);
+        this._startWatchdog();
     }
 
     // ----- settings --------------------------------------------------------
@@ -672,9 +747,10 @@ class CiNitroDesklet extends Desklet.Desklet {
 
     _setStyle(label, style) {
         if (!label) return;
-        if (label._cnStyle === style) return;
-        label._cnStyle = style;
-        label.style = style;
+        const value = style || null;
+        if (label._cnStyle === value) return;
+        label._cnStyle = value;
+        label.style = value;
     }
 
     _snapshotOptions() {
@@ -745,12 +821,26 @@ class CiNitroDesklet extends Desklet.Desklet {
         if (this._markLabel) this._markLabel.visible = !compact;
     }
 
+    _inStage() {
+        try {
+            return !!(this._root && typeof this._root.get_stage === "function" &&
+                      this._root.get_stage() !== null);
+        } catch (e) {
+            return false;
+        }
+    }
+
     _layoutContentWidth() {
         if (!this._isCompactRings()) return this._currentWidth();
         this._configureCompactHeader(true);
         const rowWidth = this._baseRingSize() * 2 + this._ringGap();
         let headerWidth = 0;
-        if (this._headerRow) {
+        // Asking St for preferred widths before the widget is on the stage
+        // triggers St-CRITICAL warnings and returns unstyled sizes, which can
+        // clip the header on startup. The fallback below is exact for the
+        // ring row; the width is resynced once the actor is mapped and the
+        // thermal badge is visible.
+        if (this._inStage() && this._headerRow) {
             const pref = this._headerRow.get_preferred_width(-1);
             headerWidth = Math.max(pref[1] || 0, pref[0] || 0);
         }
@@ -881,6 +971,7 @@ class CiNitroDesklet extends Desklet.Desklet {
     }
 
     _initialPositionSetup() {
+        this._initialPositioned = true;
         this._clampToWorkArea();
         if (this.expanded) {
             this._positionedStateKey = null;
@@ -961,6 +1052,7 @@ class CiNitroDesklet extends Desklet.Desklet {
 
     _prepareGeometryChange() {
         if (!this._root || !this.actor || !this.actor.mapped) return;
+        if (!this._initialPositioned) return;
         if (!this._pendingResize) {
             const [w, h] = this.actor.get_transformed_size();
             if (!(w > 1 && h > 1)) return;
@@ -1062,7 +1154,7 @@ class CiNitroDesklet extends Desklet.Desklet {
     _scheduleLayoutClamp() {
         if (!this.actor || !this.actor.mapped) return;
         if (this._clampTimerId) {
-            GLib.source_remove(this._clampTimerId);
+            this._removeSource(this._clampTimerId);
             this._clampTimerId = 0;
         }
         this._clampTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 180, () => {
@@ -1112,8 +1204,19 @@ class CiNitroDesklet extends Desklet.Desklet {
         const compact = this._isCompactRings();
         this._configureCompactHeader(compact);
         const width = this._layoutContentWidth();
+        this._compactWidth = width;
         const alpha = (this._currentOpacity() / 100).toFixed(2);
         this._root.style = "width: " + width + "px; background-color: rgba(13, 17, 23, " + alpha + ");";
+    }
+
+    _syncCompactWidth(skipAnchor) {
+        if (this._destroyed || !this._root || !this._isCompactRings()) return false;
+        if (!this._inStage()) return false;
+        const wanted = this._layoutContentWidth();
+        this._compactWidthDirty = false;
+        if (wanted === this._compactWidth) return false;
+        this._applyRingLayout(!!skipAnchor);
+        return true;
     }
 
     _onExpandedChanged() {
@@ -1190,9 +1293,9 @@ class CiNitroDesklet extends Desklet.Desklet {
         }
     }
 
-    _applyRingLayout() {
+    _applyRingLayout(skipAnchor) {
         if (!this._root || !this._minimalBody) return;
-        this._applyRootStyle(true);
+        this._applyRootStyle(!skipAnchor);
         this._updateRingLayoutChecks();
         const sig = this._layoutContentWidth() + ":" +
             (this._isCompactRings() ? "c" : "n") + ":" +
@@ -1253,11 +1356,12 @@ class CiNitroDesklet extends Desklet.Desklet {
     _styleTab(ref, active) {
         if (!ref) return;
         if (active) {
-            ref.button.style = "background-color: rgba(88, 166, 255, 0.15); border-color: rgba(88, 166, 255, 0.42);";
-            ref.label.style = "color: #e6edf3;";
+            this._setStyle(ref.button,
+                "background-color: rgba(88, 166, 255, 0.15); border-color: rgba(88, 166, 255, 0.42);");
+            this._setStyle(ref.label, "color: #e6edf3;");
         } else {
-            ref.button.style = "";
-            ref.label.style = "";
+            this._setStyle(ref.button, null);
+            this._setStyle(ref.label, null);
         }
     }
 
@@ -1354,7 +1458,19 @@ class CiNitroDesklet extends Desklet.Desklet {
         // Dropdowns are plain St actors rather than ui.popupMenu menus: a
         // PopupMenu grabs the stage and conflicts with the desklet's own
         // context-menu manager, which can leave Cinnamon stuck in a modal grab.
+        this._dropdownBackdrop = new St.Widget({
+            style_class: "utw-dropdown-backdrop",
+            reactive: true,
+            visible: false,
+        });
+        Main.uiGroup.add_actor(this._dropdownBackdrop);
+        this._dropdownBackdrop.connect("button-press-event", () => {
+            this._closeDropdowns();
+            return Clutter.EVENT_STOP;
+        });
+
         const optionsMenu = vbox(0, "utw-dropdown");
+        optionsMenu.reactive = true;
         const detailed = this._makeDropdownItem(
             _("Detailed cards"), () => this._setLayout("detailed"), true);
         const minimal = this._makeDropdownItem(
@@ -1387,12 +1503,23 @@ class CiNitroDesklet extends Desklet.Desklet {
 
         this._optionsButton.connect("clicked", () => this._toggleDropdown("options"));
 
-        // Close on an outside click, but never consume the event: Cinnamon
-        // focus and other windows must stay fully usable while a menu is open.
+        // The backdrop makes the whole menu clickable even where it extends
+        // past the desklet and closes the menu on clicks on the desktop or
+        // other windows, without installing a modal grab.
         this._outsideClickId = global.stage.connect("captured-event", (actor, event) => {
             if (this._destroyed || !this._openDropdown) return Clutter.EVENT_PROPAGATE;
+            if (event.type() === Clutter.EventType.KEY_PRESS &&
+                event.get_key_symbol() === Clutter.KEY_Escape) {
+                this._closeDropdowns();
+                return Clutter.EVENT_STOP;
+            }
             if (event.type() !== Clutter.EventType.BUTTON_PRESS) return Clutter.EVENT_PROPAGATE;
-            if (!this._isInsideDropdown(event.get_source())) this._closeDropdowns();
+            const source = event.get_source();
+            if (!this._isInsideDropdown(source)) {
+                const viaBackdrop = source === this._dropdownBackdrop;
+                this._closeDropdowns();
+                if (viaBackdrop) return Clutter.EVENT_STOP;
+            }
             return Clutter.EVENT_PROPAGATE;
         });
         this._focusWindowChangedId = global.display.connect("notify::focus-window", () => {
@@ -1436,12 +1563,68 @@ class CiNitroDesklet extends Desklet.Desklet {
         menu.set_position(Math.round(x), Math.round(y));
     }
 
+    _fitDropdownBackdrop() {
+        const backdrop = this._dropdownBackdrop;
+        if (!backdrop) return;
+        let minX = 0;
+        let minY = 0;
+        let maxX = global.screen_width;
+        let maxY = global.screen_height;
+        const monitors = Main.layoutManager.monitors || [];
+        if (monitors.length) {
+            minX = monitors[0].x;
+            minY = monitors[0].y;
+            maxX = monitors[0].x + monitors[0].width;
+            maxY = monitors[0].y + monitors[0].height;
+            for (const monitor of monitors) {
+                minX = Math.min(minX, monitor.x);
+                minY = Math.min(minY, monitor.y);
+                maxX = Math.max(maxX, monitor.x + monitor.width);
+                maxY = Math.max(maxY, monitor.y + monitor.height);
+            }
+        }
+        backdrop.set_position(Math.round(minX), Math.round(minY));
+        backdrop.set_size(Math.max(1, Math.round(maxX - minX)), Math.max(1, Math.round(maxY - minY)));
+    }
+
+    _grabDropdownInput() {
+        if (this._dropdownModalActive) return true;
+        if (typeof Main.pushModal !== "function") {
+            this._dropdownModalActive = true;
+            return true;
+        }
+        try {
+            this._dropdownModalActive = !!Main.pushModal(this._root);
+        } catch (e) {
+            this._dropdownModalActive = false;
+        }
+        return this._dropdownModalActive;
+    }
+
+    _releaseDropdownInput() {
+        if (!this._dropdownModalActive) return;
+        this._dropdownModalActive = false;
+        if (typeof Main.popModal !== "function") return;
+        try {
+            Main.popModal(this._root);
+        } catch (e) {
+            // Already released (for example by actor destruction).
+        }
+    }
+
     _toggleDropdown(name) {
         if (!this._dropdowns || !this._dropdowns[name]) return;
         const wasOpen = this._openDropdown === name;
         this._closeDropdowns();
         if (wasOpen) return;
+        if (!this._grabDropdownInput()) return;
         const dropdown = this._dropdowns[name];
+        if (this._dropdownBackdrop) {
+            this._fitDropdownBackdrop();
+            this._dropdownBackdrop.show();
+            if (typeof Main.uiGroup.set_child_above_sibling === "function")
+                Main.uiGroup.set_child_above_sibling(this._dropdownBackdrop, null);
+        }
         dropdown.menu.show();
         if (typeof Main.uiGroup.set_child_above_sibling === "function")
             Main.uiGroup.set_child_above_sibling(dropdown.menu, null);
@@ -1450,10 +1633,13 @@ class CiNitroDesklet extends Desklet.Desklet {
     }
 
     _closeDropdowns() {
-        if (!this._dropdowns) return;
-        for (const name of Object.keys(this._dropdowns))
-            this._dropdowns[name].menu.hide();
+        if (this._dropdownBackdrop) this._dropdownBackdrop.hide();
+        if (this._dropdowns) {
+            for (const name of Object.keys(this._dropdowns))
+                this._dropdowns[name].menu.hide();
+        }
         this._openDropdown = null;
+        this._releaseDropdownInput();
     }
 
     _buildHeader() {
@@ -1498,103 +1684,124 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._buildMenus();
     }
 
+    _createRingActors() {
+        // Ring actors are created once and only moved/sized afterwards. GPU
+        // sleep/wake transitions used to destroy and rebuild them every time,
+        // which produced a large number of signal-connected garbage actors.
+        const specs = [
+            { key: "cpu", title: "CPU", rgb: RGB.cpu },
+            { key: "gpu", title: "GPU", rgb: RGB.gpu },
+            { key: "ram", title: "RAM", rgb: RGB.ram },
+            { key: "vram", title: "VRAM", rgb: RGB.vram },
+        ];
+        this._ringCells = {};
+        this._ringRows = [
+            hbox(this._ringGap(), "utw-ring-row"),
+            hbox(this._ringGap(), "utw-ring-row"),
+        ];
+        for (const spec of specs) {
+            const cell = new St.Widget({
+                layout_manager: new Clutter.BinLayout(),
+                style_class: "utw-ring-cell",
+            });
+            const ring = new St.Widget({
+                layout_manager: new Clutter.BinLayout(),
+                style_class: "utw-ring",
+            });
+            ring.x_align = Clutter.ActorAlign.CENTER;
+            ring.y_align = Clutter.ActorAlign.CENTER;
+
+            const area = new St.DrawingArea();
+            const gauge = new RingGauge(area, spec.rgb);
+            ring.add_actor(area);
+
+            const labels = vbox(0, "utw-ring-labels");
+            labels.x_align = Clutter.ActorAlign.CENTER;
+            labels.y_align = Clutter.ActorAlign.CENTER;
+
+            const title = makeLabel(spec.title, "utw-ring-title");
+            labels.add_actor(title);
+            const value = makeLabel("—", "utw-ring-value");
+            labels.add_actor(value);
+            ring.add_actor(labels);
+            cell.add_actor(ring);
+
+            this._ringCells[spec.key] = {
+                key: spec.key,
+                rgb: spec.rgb,
+                cell: cell,
+                ring: ring,
+                area: area,
+                gauge: gauge,
+                titleLabel: title,
+                title: spec.title,
+                value: value,
+                valueSize: 14,
+            };
+        }
+        for (const row of this._ringRows) addFull(this._minimalBody, row);
+    }
+
     _buildMinimalRings() {
         if (!this._minimalBody) return;
-        clearContainer(this._minimalBody);
-        this._ringCells = {};
+        if (!this._ringRows || !Object.keys(this._ringCells).length)
+            this._createRingActors();
+        this._layoutMinimalRings();
+    }
+
+    _layoutMinimalRings() {
+        if (!this._ringRows || !Object.keys(this._ringCells).length) return;
         const asleep = this._gpuAsleepState();
         const compact = this._isCompactRings();
         const layout = this._effectiveRingLayout();
         const width = this._layoutContentWidth();
         const gap = this._ringGap();
+        const ringSize = this._baseRingSize();
         this._ringSig = width + ":" + (compact ? "c" : "n") + ":" +
-            (asleep ? "s" : "a") + ":" + layout + ":" + this._baseRingSize();
+            (asleep ? "s" : "a") + ":" + layout + ":" + ringSize;
 
         if (layout === "square")
             this._minimalBody.add_style_class_name("utw-ring-grid-square");
         else
             this._minimalBody.remove_style_class_name("utw-ring-grid-square");
 
-        let ringSize = this._baseRingSize();
-        let rowSpecs;
-        if (layout === "square") {
-            rowSpecs = [
-                [
-                    { key: "cpu", title: "CPU", rgb: RGB.cpu },
-                    { key: "ram", title: "RAM", rgb: RGB.ram },
-                ],
-                [
-                    { key: "gpu", title: "GPU", rgb: RGB.gpu },
-                    { key: "vram", title: "VRAM", rgb: RGB.vram },
-                ],
-            ];
-        } else {
-            const specs = asleep
-                ? [
-                    { key: "cpu", title: "CPU", rgb: RGB.cpu },
-                    { key: "ram", title: "RAM", rgb: RGB.ram },
-                ]
-                : [
-                    { key: "cpu", title: "CPU", rgb: RGB.cpu },
-                    { key: "gpu", title: "GPU", rgb: RGB.gpu },
-                    { key: "ram", title: "RAM", rgb: RGB.ram },
-                    { key: "vram", title: "VRAM", rgb: RGB.vram },
-                ];
-            rowSpecs = [specs];
-        }
+        let rowKeys;
+        if (layout === "square")
+            rowKeys = [["cpu", "ram"], ["gpu", "vram"]];
+        else if (asleep)
+            rowKeys = [["cpu", "ram"]];
+        else
+            rowKeys = [["cpu", "gpu", "ram", "vram"]];
 
-        const cellsPerRow = rowSpecs[0].length;
+        const keys = Object.keys(this._ringCells);
+        for (const key of keys) {
+            const cell = this._ringCells[key].cell;
+            const parent = cell.get_parent();
+            if (parent) parent.remove_actor(cell);
+        }
+        const cellsPerRow = rowKeys[0].length;
         const cellWidth = Math.max(60, Math.floor((width - gap * (cellsPerRow - 1)) / cellsPerRow));
         const titleSize = Math.max(8, Math.min(14, Math.round(ringSize * 0.115)));
         const valueSize = Math.max(11, Math.min(20, Math.round(ringSize * 0.16)));
 
-        for (const specs of rowSpecs) {
-            const row = hbox(gap, "utw-ring-row");
-            for (const spec of specs) {
-                const cell = new St.Widget({
-                    layout_manager: new Clutter.BinLayout(),
-                    style_class: "utw-ring-cell",
-                });
-                cell.set_width(cellWidth);
-                cell.set_height(ringSize);
+        for (let i = 0; i < this._ringRows.length; i++) {
+            const row = this._ringRows[i];
+            const rowSpec = rowKeys[i];
+            row.visible = !!rowSpec;
+            if (!rowSpec) continue;
+            row.style_class = boxStyle(gap, "utw-ring-row");
+            for (const key of rowSpec) row.add_actor(this._ringCells[key].cell);
+        }
 
-                const ring = new St.Widget({
-                    layout_manager: new Clutter.BinLayout(),
-                    style_class: "utw-ring",
-                });
-                ring.set_size(ringSize, ringSize);
-                ring.x_align = Clutter.ActorAlign.CENTER;
-                ring.y_align = Clutter.ActorAlign.CENTER;
-
-                const area = new St.DrawingArea();
-                area.set_size(ringSize, ringSize);
-                const gauge = new RingGauge(area, spec.rgb);
-                ring.add_actor(area);
-
-                const labels = vbox(0, "utw-ring-labels");
-                labels.x_align = Clutter.ActorAlign.CENTER;
-                labels.y_align = Clutter.ActorAlign.CENTER;
-
-                const title = makeLabel(spec.title, "utw-ring-title");
-                title.style = "color: rgb(" + spec.rgb.join(",") + "); font-size: " + titleSize + "px;";
-                labels.add_actor(title);
-                const value = makeLabel("—", "utw-ring-value");
-                value.style = "font-size: " + valueSize + "px;";
-                labels.add_actor(value);
-                ring.add_actor(labels);
-
-                cell.add_actor(ring);
-                row.add_actor(cell);
-                this._ringCells[spec.key] = {
-                    cell: cell,
-                    area: area,
-                    gauge: gauge,
-                    title: title,
-                    value: value,
-                    valueSize: valueSize,
-                };
-            }
-            addFull(this._minimalBody, row);
+        for (const key of keys) {
+            const cell = this._ringCells[key];
+            cell.cell.set_width(cellWidth);
+            cell.cell.set_height(ringSize);
+            cell.ring.set_size(ringSize, ringSize);
+            cell.area.set_size(ringSize, ringSize);
+            this._setStyle(cell.titleLabel, "color: rgb(" + cell.rgb.join(",") +
+                "); font-size: " + titleSize + "px;");
+            cell.valueSize = valueSize;
         }
         this._applyAllRings();
     }
@@ -2007,32 +2214,88 @@ class CiNitroDesklet extends Desklet.Desklet {
     }
 
     // ----- data updates ----------------------------------------------------
+    _sourceExists(id) {
+        if (!id) return false;
+        try {
+            return GLib.MainContext.default().find_source_by_id(id) !== null;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    _removeSource(id) {
+        if (!id) return;
+        try {
+            if (this._sourceExists(id)) GLib.source_remove(id);
+        } catch (e) {
+            // Source already gone.
+        }
+    }
+
+    _clearMainTimer() {
+        const id = this._timerId;
+        this._timerId = null;
+        this._removeSource(id);
+    }
+
     _scheduleNext(delayMs) {
         if (this._destroyed) return;
-        if (this._timerId !== null) {
-            Mainloop.source_remove(this._timerId);
-            this._timerId = null;
-        }
+        this._clearMainTimer();
         const delay = Math.max(50, Math.round(delayMs));
-        this._timerId = Mainloop.timeout_add(delay, () => {
+        this._timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
             this._timerId = null;
-            if (this._destroyed) return false;
-            this._tick();
-            return false;
+            if (this._destroyed) return GLib.SOURCE_REMOVE;
+            try {
+                this._tick();
+            } catch (e) {
+                this._logError("refresh failed", e);
+            }
+            if (!this._destroyed && this._timerId === null)
+                this._scheduleNext(this._refreshDelayMs());
+            return GLib.SOURCE_REMOVE;
         });
+    }
+
+    _startWatchdog() {
+        if (this._destroyed) return;
+        // Two staggered watchdogs: if a GJS/GC hiccup ever drops the main
+        // timeout source, the widget recovers by itself instead of freezing
+        // until it is removed and added again.
+        for (const period of [2300, 5900]) {
+            const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, period, () => {
+                if (this._destroyed) return GLib.SOURCE_REMOVE;
+                try {
+                    this._watchdogCheck();
+                } catch (e) {
+                    this._logError("watchdog failed", e);
+                }
+                return GLib.SOURCE_CONTINUE;
+            });
+            if (id) this._watchdogIds.push(id);
+        }
+    }
+
+    _watchdogCheck() {
+        if (this._destroyed) return;
+        const now = Date.now();
+        const threshold = Math.max(5000, this._refreshDelayMs() * 3 + 2000);
+        const timerMissing = this._timerId === null || !this._sourceExists(this._timerId);
+        const stale = this._lastTickAt > 0 && now - this._lastTickAt >= threshold;
+        if (!timerMissing && !stale) return;
+        if (timerMissing) this._timerId = null;
+        this._logError("refresh timer stalled; restarting", "watchdog");
+        this._scheduleNext(0);
     }
 
     _tick() {
         if (this._destroyed) return;
+        this._lastTickAt = Date.now();
+        let firstMapped = false;
         if (!this._initialClampDone && this.actor && this.actor.mapped) {
             const [w, h] = this.actor.get_transformed_size();
             if (w > 1 && h > 1) {
                 this._initialClampDone = true;
-                try {
-                    this._initialPositionSetup();
-                } catch (e) {
-                    this._logError("initial position setup failed", e);
-                }
+                firstMapped = true;
             }
         }
         try {
@@ -2040,6 +2303,15 @@ class CiNitroDesklet extends Desklet.Desklet {
             this._applySnapshot(snapshot, true);
         } catch (e) {
             this._logError("sampling failed", e);
+        }
+        if (firstMapped) {
+            try {
+                if (this._isCompactRings() && this._compactWidthDirty)
+                    this._syncCompactWidth(!this._initialPositioned);
+                this._initialPositionSetup();
+            } catch (e) {
+                this._logError("initial position setup failed", e);
+            }
         }
 
         const now = Date.now();
@@ -2287,11 +2559,15 @@ class CiNitroDesklet extends Desklet.Desklet {
 
         // Header thermal-mode badge.
         const info = state && state.profile ? Collector.acerProfileInfo(state.profile) : null;
-        if (available && info) {
+        const showBadge = !!(available && info);
+        const badgeText = showBadge ? info.label.toUpperCase() : "";
+        const badgeWasVisible = this._modeBadge.visible;
+        const badgeWasText = this._modeBadge._cnText || "";
+        if (showBadge) {
             const r = info.rgb[0];
             const g = info.rgb[1];
             const b = info.rgb[2];
-            this._setText(this._modeBadge, info.label.toUpperCase());
+            this._setText(this._modeBadge, badgeText);
             this._setStyle(this._modeBadge, "color: " + info.css +
                 "; background-color: rgba(" + r + ", " + g + ", " + b +
                 ", 0.14); border: 1px solid rgba(" + r + ", " + g + ", " + b + ", 0.38);");
@@ -2299,6 +2575,8 @@ class CiNitroDesklet extends Desklet.Desklet {
         } else {
             this._modeBadge.visible = false;
         }
+        const badgeChanged = showBadge !== badgeWasVisible ||
+            (showBadge && badgeText !== badgeWasText);
 
         const controlsVisible = this._showControlsPage();
 
@@ -2411,6 +2689,12 @@ class CiNitroDesklet extends Desklet.Desklet {
             this.actor.queue_relayout();
         }
 
+        if (badgeChanged) {
+            this._compactWidthDirty = true;
+            if (this._isCompactRings() && this._inStage())
+                this._syncCompactWidth(!this._initialPositioned);
+        }
+
         this._processStablePower(state);
     }
 
@@ -2454,7 +2738,8 @@ class CiNitroDesklet extends Desklet.Desklet {
         if (decision.rememberBattery && decision.rememberBattery !== this.lastBatteryProfile)
             this.settings.setValue("last_battery_profile", decision.rememberBattery);
 
-        if (!decision.target || decision.target === state.profile) return;
+        const changed = decision.target !== state.profile;
+        if (!decision.target || (!changed && !decision.forceWrite)) return;
 
         const oldLabel = Collector.acerProfileLabel(state.profile);
         const newLabel = Collector.acerProfileLabel(decision.target);
@@ -2465,13 +2750,15 @@ class CiNitroDesklet extends Desklet.Desklet {
             return;
         }
         this._refreshAcerState();
+        if (!changed) return;
 
         if (decision.reason === "ac-plugged") {
             this._flashStatus(_("AC connected — restored") + " " + newLabel + ".", "info");
         } else if (decision.reason === "ac-unplugged") {
             this._flashStatus(_("AC unplugged — switched") + " " + oldLabel + " → " + newLabel +
                 " (" + oldLabel + " " + _("requires AC") + ").", "info");
-        } else if (decision.reason === "battery-initial") {
+        } else if (decision.reason === "battery-initial" &&
+                   !Collector.acerProfileAllowed(state.profile, false)) {
             this._flashStatus(_("On battery — switched") + " " + oldLabel + " → " + newLabel +
                 " (" + oldLabel + " " + _("requires AC") + ").", "info");
         }
@@ -2593,7 +2880,7 @@ class CiNitroDesklet extends Desklet.Desklet {
 
     _clearStatus() {
         if (this._statusTimerId !== null) {
-            Mainloop.source_remove(this._statusTimerId);
+            this._removeSource(this._statusTimerId);
             this._statusTimerId = null;
         }
         if (this._statusLabel) {
@@ -2604,22 +2891,22 @@ class CiNitroDesklet extends Desklet.Desklet {
 
     _flashStatus(message, kind) {
         if (this._statusTimerId !== null) {
-            Mainloop.source_remove(this._statusTimerId);
+            this._removeSource(this._statusTimerId);
             this._statusTimerId = null;
         }
         this._statusLabel.set_text(message);
         let color = COLOR_INFO;
         if (kind === "error") color = COLOR_DANGER;
         else if (kind === "warn") color = COLOR_WARNING;
-        this._statusLabel.style = "color: " + color + ";";
+        this._setStyle(this._statusLabel, "color: " + color + ";");
         this._statusLabel.visible = true;
-        this._statusTimerId = Mainloop.timeout_add(4500, () => {
+        this._statusTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 4500, () => {
             this._statusTimerId = null;
             if (!this._destroyed) {
                 this._statusLabel.visible = false;
                 this._statusLabel.set_text("");
             }
-            return false;
+            return GLib.SOURCE_REMOVE;
         });
     }
 
@@ -2740,6 +3027,8 @@ class CiNitroDesklet extends Desklet.Desklet {
 
     // ----- expanded grids --------------------------------------------------
     _buildThreadGrid(threads, cols) {
+        for (const cell of this._threadCells || [])
+            if (cell && cell.meter) cell.meter.disconnect();
         clearContainer(this._threadsGrid);
         this._threadCells = [];
         const rows = Math.ceil(threads.length / cols);
@@ -2856,31 +3145,33 @@ class CiNitroDesklet extends Desklet.Desklet {
     }
 
     _queueRepaintIdle() {
+        if (this._destroyed || this._repaintIdlePending) return;
+        this._repaintIdlePending = true;
         GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._repaintIdlePending = false;
             if (!this._destroyed) this._queueAllRepaints();
-            return false;
+            return GLib.SOURCE_REMOVE;
         });
     }
 
     // ----- desklet lifecycle ----------------------------------------------
     on_desklet_removed(deleteConfig) {
         this._destroyed = true;
-        if (this._timerId !== null) {
-            Mainloop.source_remove(this._timerId);
-            this._timerId = null;
-        }
+        this._clearMainTimer();
         if (this._statusTimerId !== null) {
-            Mainloop.source_remove(this._statusTimerId);
+            this._removeSource(this._statusTimerId);
             this._statusTimerId = null;
         }
         if (this._anchorTimerId) {
-            GLib.source_remove(this._anchorTimerId);
+            this._removeSource(this._anchorTimerId);
             this._anchorTimerId = 0;
         }
         if (this._clampTimerId) {
-            GLib.source_remove(this._clampTimerId);
+            this._removeSource(this._clampTimerId);
             this._clampTimerId = 0;
         }
+        for (const id of this._watchdogIds) this._removeSource(id);
+        this._watchdogIds = [];
         this._pendingResize = null;
         if (this._dragEndId && this._draggable) {
             try {
@@ -2891,21 +3182,62 @@ class CiNitroDesklet extends Desklet.Desklet {
             this._dragEndId = 0;
         }
         if (this._outsideClickId) {
-            global.stage.disconnect(this._outsideClickId);
+            try {
+                global.stage.disconnect(this._outsideClickId);
+            } catch (e) {}
             this._outsideClickId = 0;
         }
         if (this._focusWindowChangedId) {
-            global.display.disconnect(this._focusWindowChangedId);
+            try {
+                global.display.disconnect(this._focusWindowChangedId);
+            } catch (e) {}
             this._focusWindowChangedId = 0;
         }
+        for (const tooltip of [this._optionsTooltip, this._detailsTooltip]) {
+            if (tooltip) {
+                try {
+                    tooltip.destroy();
+                } catch (e) {}
+            }
+        }
+        this._optionsTooltip = null;
+        this._detailsTooltip = null;
+
+        for (const spark of [this._cpuSpark, this._gpuSpark, this._ramSpark])
+            if (spark) spark.disconnect();
+        if (this._vramMeter) this._vramMeter.disconnect();
+        for (const key of Object.keys(this._ringCells || {})) {
+            const cell = this._ringCells[key];
+            if (cell && cell.gauge) cell.gauge.disconnect();
+        }
+        for (const cell of this._threadCells || [])
+            if (cell && cell.meter) cell.meter.disconnect();
+        for (const slider of [
+            this._fanCpuRow && this._fanCpuRow.slider,
+            this._fanGpuRow && this._fanGpuRow.slider,
+        ]) {
+            if (slider) slider.disconnect();
+        }
+        try {
+            if (this._collector && typeof this._collector.destroy === "function")
+                this._collector.destroy();
+        } catch (e) {}
+
+        this._closeDropdowns();
         if (this._dropdowns) {
             for (const name of Object.keys(this._dropdowns)) {
                 const menu = this._dropdowns[name].menu;
                 if (menu && !menu.is_finalized()) menu.destroy();
             }
         }
+        if (this._dropdownBackdrop && !this._dropdownBackdrop.is_finalized())
+            this._dropdownBackdrop.destroy();
+        this._dropdownBackdrop = null;
         this._dropdowns = null;
-        this._openDropdown = null;
+        try {
+            if (this.settings && typeof this.settings.finalize === "function")
+                this.settings.finalize();
+        } catch (e) {}
     }
 }
 

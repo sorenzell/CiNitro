@@ -144,7 +144,8 @@ sudo systemctl enable --now power-profiles-daemon.service
 The header has an **OPTIONS** drop-down and a **DETAILS** button:
 
 - **OPTIONS** — switch between **Detailed cards** and **Minimal rings**, choose
-  **Ring layout: Row / Square**, or open **Configure…**.
+  **Ring layout: Row / Square**, or open **Configure…**. The menu is fully
+  clickable outside the card bounds and closes when clicking elsewhere.
 - **DETAILS** — expand or collapse controls and telemetry. Expanding opens the
   **CONTROLS** tab by default (or **TELEMETRY** when Acer controls are
   unavailable); while expanded the button reads **LESS ▴**.
@@ -180,12 +181,16 @@ A thermal-mode badge appears in the header when Acer controls are available.
     **Performance**, plus **Turbo** on models that expose it. On battery, only
     Eco and Balanced remain enabled; the firmware rejects Quiet, Performance,
     and Turbo until AC power is connected.
-  - **Power-source switching:** enabled by default. When AC is unplugged while
+  - **Power-source switching:** enabled by default. On startup, CiNitro applies
+    the remembered mode for the current power source and writes it once so the
+    badge, kernel driver, and firmware state agree (some EC-based Acer models
+    otherwise report a cached default after boot). When AC is unplugged while
     an AC-only mode is active, CiNitro waits for the power state to settle
     (about one polling interval) and switches to the remembered battery mode
     (Balanced by default). When AC returns, it restores the remembered AC mode.
-    A transient status line explains each automatic switch. Modes that are
-    already battery-safe are left untouched. This can be disabled in settings.
+    A transient status line explains each automatic switch. During normal
+    operation, modes that are already battery-safe are left untouched. This
+    can be disabled in settings.
   - **Fan control:** Auto / Max / Custom modes. In Auto and Max the header
     shows a live `CPU … · GPU … RPM` summary and the slider rows are hidden.
     Choosing Custom reveals one draggable slider per fan, shown alongside its

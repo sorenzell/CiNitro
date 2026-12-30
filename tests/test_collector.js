@@ -280,6 +280,13 @@ const emptyGpu = runPoller(new C.GpuPoller("/bin/true"));
 checkEqual(emptyGpu.gpus.length, 0, "empty nvidia-smi output returns no GPUs");
 checkEqual(emptyGpu.error, "no-gpu", "empty nvidia-smi output reported as no-gpu");
 
+const slowGpu = runPoller(new C.GpuPoller("/bin/true", {
+    argv: ["/bin/sleep", "2"],
+    pollTimeoutMs: 150,
+}));
+checkEqual(slowGpu.gpus.length, 0, "hung nvidia-smi returns no GPUs");
+checkEqual(slowGpu.error, "unavailable", "hung nvidia-smi times out as unavailable");
+
 const liveGpu = runPoller(new C.GpuPoller());
 if (liveGpu.gpus.length) {
     print("  nvidia-smi: " + liveGpu.gpus[0].shortName + ", " +
@@ -386,28 +393,42 @@ const choices4 = ["low-power", "quiet", "balanced", "balanced-performance"];
 const choices5 = choices4.concat(["performance"]);
 let trans;
 
-// First stable sample on AC adopts the firmware profile, never switches it.
+// First stable sample after boot restores the remembered profile for the
+// current power source and forces the write to sync kernel/hardware state.
 trans = C.acerPowerTransition({
     wasOnAc: null, onAc: true, currentProfile: "balanced",
     choices: choices4, lastAcProfile: "quiet", lastBatteryProfile: "low-power",
 });
-checkEqual(trans.target, null, "initial AC does not force a profile change");
-checkEqual(trans.rememberAc, "balanced", "initial AC adopts the current profile");
+checkEqual(trans.target, "quiet", "initial AC restores remembered AC profile");
+checkEqual(trans.reason, "ac-initial", "initial AC reason");
+checkEqual(trans.rememberAc, "quiet", "initial AC keeps remembered AC profile");
 checkEqual(trans.rememberBattery, null, "initial AC leaves battery memory alone");
+checkEqual(trans.forceWrite, true, "initial AC forces driver sync write");
+
 trans = C.acerPowerTransition({
     wasOnAc: null, onAc: true, currentProfile: "quiet", choices: choices4,
 });
-checkEqual(trans.target, null, "initial AC Quiet is left untouched");
-checkEqual(trans.rememberAc, "quiet", "initial AC Quiet is remembered as AC mode");
+checkEqual(trans.target, "balanced", "initial AC without memory restores default Balanced");
+checkEqual(trans.rememberAc, "balanced", "initial AC default is remembered");
+checkEqual(trans.forceWrite, true, "initial AC default syncs driver state");
 
 // First stable sample on battery.
 trans = C.acerPowerTransition({
     wasOnAc: null, onAc: false, currentProfile: "balanced", choices: choices4,
     lastAcProfile: "quiet", lastBatteryProfile: "low-power",
 });
-checkEqual(trans.target, null, "initial battery-safe mode is kept");
+checkEqual(trans.target, "low-power", "initial battery restores remembered battery mode");
+checkEqual(trans.reason, "battery-initial", "initial battery reason");
 checkEqual(trans.rememberAc, null, "initial battery-safe mode does not overwrite AC memory");
-checkEqual(trans.rememberBattery, null, "initial battery-safe mode does not overwrite battery memory");
+checkEqual(trans.rememberBattery, "low-power", "initial battery remembers configured battery mode");
+checkEqual(trans.forceWrite, true, "initial battery forces driver sync write");
+
+trans = C.acerPowerTransition({
+    wasOnAc: null, onAc: false, currentProfile: "low-power", choices: choices4,
+    lastAcProfile: "quiet", lastBatteryProfile: "low-power",
+});
+checkEqual(trans.target, "low-power", "initial battery still syncs when reported mode matches");
+checkEqual(trans.forceWrite, true, "matching initial battery mode is force-written");
 
 trans = C.acerPowerTransition({
     wasOnAc: null, onAc: false, currentProfile: "quiet", choices: choices4,
@@ -417,6 +438,7 @@ checkEqual(trans.target, "low-power", "stale Quiet on battery switches to rememb
 checkEqual(trans.reason, "battery-initial", "stale startup profile reason");
 checkEqual(trans.rememberAc, "quiet", "stale Quiet is remembered for AC return");
 checkEqual(trans.rememberBattery, "low-power", "remembered battery target kept");
+checkEqual(trans.forceWrite, true, "stale startup profile syncs driver state");
 
 trans = C.acerPowerTransition({
     wasOnAc: null, onAc: false, currentProfile: "quiet", choices: choices4,
@@ -424,6 +446,7 @@ trans = C.acerPowerTransition({
 });
 checkEqual(trans.target, "balanced", "invalid remembered battery mode falls back to Balanced");
 checkEqual(trans.rememberBattery, "balanced", "fallback battery mode is normalized");
+checkEqual(trans.forceWrite, true, "fallback battery mode syncs driver state");
 
 // AC -> battery transition.
 trans = C.acerPowerTransition({
@@ -448,6 +471,7 @@ trans = C.acerPowerTransition({
     lastAcProfile: "quiet", lastBatteryProfile: "low-power",
 });
 checkEqual(trans.target, null, "unplugging from Balanced does not write a profile");
+checkEqual(trans.forceWrite, false, "steady battery-safe unplug does not force a write");
 checkEqual(trans.rememberAc, null, "unplugging from Balanced keeps configured AC memory");
 checkEqual(trans.rememberBattery, null, "unplugging from Balanced keeps configured battery memory");
 
@@ -523,6 +547,7 @@ trans = C.acerPowerTransition({
 });
 checkEqual(trans.target, null, "no battery-safe choice means no invalid write");
 checkEqual(trans.rememberAc, "quiet", "AC-only choice remains remembered for AC");
+checkEqual(trans.forceWrite, false, "unsupported initial battery choice does not force a write");
 
 // ---------------------------------------------------------------------------
 section("AcerProvider with fake sysfs");
