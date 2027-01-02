@@ -27,6 +27,16 @@
     font-size: 14px;
     padding-right: 2px;
 }
+.utw-title-button {
+    padding: 0px;
+    margin: 0px;
+    border: none;
+    border-radius: 5px;
+    background-color: transparent;
+}
+.utw-title-button:hover .utw-title {
+    color: #79c0ff;
+}
 .utw-title {
     color: #e6edf3;
     font-size: 12px;

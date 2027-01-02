@@ -15,8 +15,10 @@ const Pango = imports.gi.Pango;
 const Settings = imports.ui.settings;
 const St = imports.gi.St;
 const Tooltips = imports.ui.tooltips;
+const Util = imports.misc.util;
 
 const UUID = "cinitro@sorenzell";
+const PROJECT_URL = "https://github.com/sorenzell/CiNitro";
 const MAX_HISTORY = 90;
 const FAN_MIN = 20;
 const FAN_MAX = 100;
@@ -600,7 +602,9 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._compactWidth = 0;
         this._compactWidthDirty = false;
         this._headerRow = null;
+        this._titleButton = null;
         this._titleLabel = null;
+        this._titleTooltip = null;
         this._anchorTimerId = 0;
         this._clampTimerId = 0;
         this._pendingResize = null;
@@ -833,7 +837,15 @@ class CiNitroDesklet extends Desklet.Desklet {
         if (compact) this._root.add_style_class_name("utw-rings-compact");
         else this._root.remove_style_class_name("utw-rings-compact");
         if (this._markLabel) this._markLabel.visible = !compact;
-        if (this._titleLabel) this._titleLabel.visible = !compact;
+        if (this._titleButton) this._titleButton.visible = !compact;
+    }
+
+    _openProjectPage() {
+        try {
+            Util.spawn(["xdg-open", PROJECT_URL]);
+        } catch (e) {
+            this._logError("could not open project page", e);
+        }
     }
 
     _inStage() {
@@ -1666,8 +1678,22 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._headerRow = headerRow;
         this._markLabel = makeLabel("◆", "utw-mark");
         addInRow(headerRow, this._markLabel, false);
+        this._titleButton = new St.Button({
+            style_class: "utw-title-button",
+            reactive: true,
+            can_focus: true,
+            track_hover: true,
+        });
+        if (typeof this._titleButton.set_alignment === "function")
+            this._titleButton.set_alignment(St.Align.MIDDLE, St.Align.MIDDLE);
         this._titleLabel = makeLabel("CINITRO", "utw-title");
-        addInRow(headerRow, this._titleLabel, false);
+        this._titleButton.add_actor(this._titleLabel);
+        addInRow(headerRow, this._titleButton, false);
+        this._titleButton.connect("clicked", () => this._openProjectPage());
+        this._titleTooltip = new Tooltips.Tooltip(
+            this._titleButton,
+            _("Open CiNitro on GitHub")
+        );
         this._modeBadgeButton = new St.Button({
             style_class: "utw-mode-badge-button",
             reactive: true,
@@ -3355,7 +3381,8 @@ class CiNitroDesklet extends Desklet.Desklet {
             } catch (e) {}
             this._focusWindowChangedId = 0;
         }
-        for (const tooltip of [this._optionsTooltip, this._detailsTooltip, this._modeBadgeTooltip]) {
+        for (const tooltip of [this._optionsTooltip, this._detailsTooltip, this._modeBadgeTooltip,
+                               this._titleTooltip]) {
             if (tooltip) {
                 try {
                     tooltip.destroy();
@@ -3365,6 +3392,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._optionsTooltip = null;
         this._detailsTooltip = null;
         this._modeBadgeTooltip = null;
+        this._titleTooltip = null;
 
         for (const spark of [this._cpuSpark, this._gpuSpark, this._ramSpark])
             if (spark) spark.disconnect();

@@ -98,6 +98,7 @@ CONTROLS tab stays hidden and PPD is not touched.
 
 ## Using CiNitro
 
+- **CINITRO** title opens the project's GitHub repository.
 - **OPTIONS** in the header switches between **Detailed cards** and
   **Minimal rings**, changes the ring layout (**Row** or **Square**), and opens
   **Configure…**. The menu is fully clickable outside the card bounds.
