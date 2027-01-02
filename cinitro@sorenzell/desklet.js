@@ -635,6 +635,8 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._detailsLabel = null;
         this._detailsTooltip = null;
         this._optionsTooltip = null;
+        this._modeBadgeButton = null;
+        this._modeBadgeTooltip = null;
 
         this._powerWasOnAc = null;
         this._powerPendingOnAc = null;
@@ -1666,9 +1668,23 @@ class CiNitroDesklet extends Desklet.Desklet {
         addInRow(headerRow, this._markLabel, false);
         this._titleLabel = makeLabel("CINITRO", "utw-title");
         addInRow(headerRow, this._titleLabel, false);
+        this._modeBadgeButton = new St.Button({
+            style_class: "utw-mode-badge-button",
+            reactive: true,
+            can_focus: true,
+            track_hover: true,
+            visible: false,
+        });
+        if (typeof this._modeBadgeButton.set_alignment === "function")
+            this._modeBadgeButton.set_alignment(St.Align.MIDDLE, St.Align.MIDDLE);
         this._modeBadge = makeLabel("", "utw-mode-badge");
-        this._modeBadge.visible = false;
-        addInRow(headerRow, this._modeBadge, false);
+        this._modeBadgeButton.add_actor(this._modeBadge);
+        addInRow(headerRow, this._modeBadgeButton, false);
+        this._modeBadgeButton.connect("clicked", () => this._cycleThermalMode());
+        this._modeBadgeTooltip = new Tooltips.Tooltip(
+            this._modeBadgeButton,
+            _("Click to cycle thermal mode")
+        );
         addInRow(headerRow, makeSpacer(), true);
 
         const options = this._makeMenuButton(_("OPTIONS"));
@@ -2658,7 +2674,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         const info = state && state.profile ? Collector.acerProfileInfo(state.profile) : null;
         const showBadge = !!(available && info);
         const badgeText = showBadge ? info.label.toUpperCase() : "";
-        const badgeWasVisible = this._modeBadge.visible;
+        const badgeWasVisible = this._modeBadgeButton.visible;
         const badgeWasText = this._modeBadge._cnText || "";
         if (showBadge) {
             const r = info.rgb[0];
@@ -2668,9 +2684,9 @@ class CiNitroDesklet extends Desklet.Desklet {
             this._setStyle(this._modeBadge, "color: " + info.css +
                 "; background-color: rgba(" + r + ", " + g + ", " + b +
                 ", 0.14); border: 1px solid rgba(" + r + ", " + g + ", " + b + ", 0.38);");
-            this._modeBadge.visible = true;
+            this._modeBadgeButton.visible = true;
         } else {
-            this._modeBadge.visible = false;
+            this._modeBadgeButton.visible = false;
         }
         const badgeChanged = showBadge !== badgeWasVisible ||
             (showBadge && badgeText !== badgeWasText);
@@ -2888,6 +2904,29 @@ class CiNitroDesklet extends Desklet.Desklet {
         }
         this._applyAcerState(state);
         if (this._lastSnapshot) this._lastSnapshot.acer = state;
+    }
+
+    _cycleThermalMode() {
+        const state = this._acerState;
+        if (!state || !state.available) return;
+        const choices = state.profileChoices || [];
+        const profileIds = Collector.acerProfileIds();
+        const allowed = profileIds.filter(id =>
+            choices.indexOf(id) !== -1 && Collector.acerProfileAllowed(id, state.onAc));
+        if (!allowed.length) return;
+        let next = null;
+        const currentIndex = profileIds.indexOf(state.profile);
+        if (currentIndex >= 0) {
+            for (let step = 1; step <= profileIds.length; step++) {
+                const candidate = profileIds[(currentIndex + step) % profileIds.length];
+                if (allowed.indexOf(candidate) !== -1) {
+                    next = candidate;
+                    break;
+                }
+            }
+        }
+        if (!next) next = allowed[0];
+        if (next && next !== state.profile) this._onProfileClicked(next);
     }
 
     _onProfileClicked(profileId) {
@@ -3316,7 +3355,7 @@ class CiNitroDesklet extends Desklet.Desklet {
             } catch (e) {}
             this._focusWindowChangedId = 0;
         }
-        for (const tooltip of [this._optionsTooltip, this._detailsTooltip]) {
+        for (const tooltip of [this._optionsTooltip, this._detailsTooltip, this._modeBadgeTooltip]) {
             if (tooltip) {
                 try {
                     tooltip.destroy();
@@ -3325,6 +3364,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         }
         this._optionsTooltip = null;
         this._detailsTooltip = null;
+        this._modeBadgeTooltip = null;
 
         for (const spark of [this._cpuSpark, this._gpuSpark, this._ramSpark])
             if (spark) spark.disconnect();

@@ -365,6 +365,8 @@ checkEqual(C.acerProfileLabel("balanced"), "Balanced", "Balanced label");
 checkEqual(C.acerProfileLabel("balanced-performance"), "Performance", "Performance label");
 checkEqual(C.acerProfileLabel("performance"), "Turbo", "Turbo label");
 checkEqual(C.acerProfileLabel("mystery"), "mystery", "unknown profile label fallback");
+checkEqual(C.acerProfileIds().join(","), "low-power,quiet,balanced,balanced-performance,performance",
+           "thermal profile cycle order");
 
 check(C.acerProfileAllowed("low-power", false), "Eco allowed on battery");
 check(C.acerProfileAllowed("balanced", false), "Balanced allowed on battery");

@@ -886,6 +886,10 @@ function acerProfileLabel(id) {
     return info ? info.label : (id || "");
 }
 
+function acerProfileIds() {
+    return ACER_PROFILE_DEFS.map(profile => profile.id);
+}
+
 // On battery the Acer firmware only accepts Eco and Balanced.
 function acerProfileAllowed(id, onAc) {
     if (onAc !== false) return true;

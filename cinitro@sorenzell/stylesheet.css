@@ -32,6 +32,16 @@
     font-size: 12px;
     font-weight: 800;
 }
+.utw-mode-badge-button {
+    padding: 0px;
+    margin: 0px;
+    border: none;
+    border-radius: 6px;
+    background-color: transparent;
+}
+.utw-mode-badge-button:hover {
+    background-color: rgba(240, 246, 252, 0.08);
+}
 .utw-mode-badge {
     color: #8b949e;
     font-size: 9px;

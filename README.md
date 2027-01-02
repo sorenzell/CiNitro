@@ -105,6 +105,8 @@ CONTROLS tab stays hidden and PPD is not touched.
   **CONTROLS** by default, or **TELEMETRY** when Acer controls are unavailable;
   the button changes to **LESS ▴**.
 - A thermal-mode badge appears in the header when Acer controls are available.
+  Click it to cycle through the supported thermal modes for the current power
+  source.
 - When the NVIDIA GPU is runtime-suspended, GPU/VRAM rings hide and the
   collapsed desklet compacts to CPU + RAM rings without polling `nvidia-smi`.
 
