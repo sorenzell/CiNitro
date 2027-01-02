@@ -600,6 +600,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._compactWidth = 0;
         this._compactWidthDirty = false;
         this._headerRow = null;
+        this._titleLabel = null;
         this._anchorTimerId = 0;
         this._clampTimerId = 0;
         this._pendingResize = null;
@@ -785,8 +786,11 @@ class CiNitroDesklet extends Desklet.Desklet {
     }
 
     _isCompactRings() {
-        return this.layoutMode === "minimal" && !this.expanded &&
-            (this._gpuAsleepState() || this.ringLayoutMode === "square");
+        return this.layoutMode === "minimal" && !this.expanded;
+    }
+
+    _useCompactHeader() {
+        return this._isCompactRings();
     }
 
     _ringGap() {
@@ -827,6 +831,7 @@ class CiNitroDesklet extends Desklet.Desklet {
         if (compact) this._root.add_style_class_name("utw-rings-compact");
         else this._root.remove_style_class_name("utw-rings-compact");
         if (this._markLabel) this._markLabel.visible = !compact;
+        if (this._titleLabel) this._titleLabel.visible = !compact;
     }
 
     _inStage() {
@@ -841,7 +846,11 @@ class CiNitroDesklet extends Desklet.Desklet {
     _layoutContentWidth() {
         if (!this._isCompactRings()) return this._currentWidth();
         this._configureCompactHeader(true);
-        const rowWidth = this._baseRingSize() * 2 + this._ringGap();
+        const asleep = this._gpuAsleepState();
+        const layout = this._effectiveRingLayout();
+        const cellsPerRow = (asleep || layout === "square") ? 2 : 4;
+        const gap = this._ringGap();
+        const rowWidth = this._baseRingSize() * cellsPerRow + gap * (cellsPerRow - 1);
         let headerWidth = 0;
         // Asking St for preferred widths before the widget is on the stage
         // triggers St-CRITICAL warnings and returns unstyled sizes, which can
@@ -1209,8 +1218,8 @@ class CiNitroDesklet extends Desklet.Desklet {
 
     _applyRootStyle(geometryMayChange) {
         if (geometryMayChange) this._prepareGeometryChange();
-        const compact = this._isCompactRings();
-        this._configureCompactHeader(compact);
+        const compactHeader = this._useCompactHeader();
+        this._configureCompactHeader(compactHeader);
         const width = this._layoutContentWidth();
         this._compactWidth = width;
         const alpha = (this._currentOpacity() / 100).toFixed(2);
@@ -1655,7 +1664,8 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._headerRow = headerRow;
         this._markLabel = makeLabel("◆", "utw-mark");
         addInRow(headerRow, this._markLabel, false);
-        addInRow(headerRow, makeLabel("CINITRO", "utw-title"), false);
+        this._titleLabel = makeLabel("CINITRO", "utw-title");
+        addInRow(headerRow, this._titleLabel, false);
         this._modeBadge = makeLabel("", "utw-mode-badge");
         this._modeBadge.visible = false;
         addInRow(headerRow, this._modeBadge, false);

@@ -118,7 +118,8 @@ Without Acer controls the tab bar is hidden and **TELEMETRY** opens directly.
   rolling sparklines, clocks, VRAM meter, and fan RPM.
 - **Minimal rings:** open circular load gauges without plots. Each ring's arc
   shows load or usage; the center shows CPU/GPU temperature and RAM/VRAM used
-  in GB.
+  in GB. Collapsed minimal views — including the 4-ring Row — use a compact
+  header without the title; expanded details use the usual full header.
   - **Row:** CPU GPU RAM VRAM (4 across).
   - **Square:** 2×2 layout, CPU RAM / GPU VRAM, using the same small ring
     diameter.
