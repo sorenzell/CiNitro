@@ -138,12 +138,13 @@ Available only when Acer controls are detected.
 - **Thermal mode:** firmware-reported modes — **Eco**, **Quiet**, **Balanced**,
   **Performance**, plus **Turbo** on models that expose it. On battery only Eco
   and Balanced remain enabled; the firmware rejects the AC-only modes.
-- **Power-source switching:** enabled by default. On startup CiNitro applies the
-  remembered mode for the current power source and writes it once so the badge,
-  kernel driver, and firmware state agree. When AC is unplugged while an
-  AC-only mode is active, CiNitro waits for power to settle and switches to the
-  remembered battery mode. When AC returns it restores the remembered AC mode.
-  Modes already safe for battery are left untouched during normal operation.
+- **Power-source switching:** enabled by default. On startup and after system
+  suspend/resume CiNitro applies the remembered mode for the current power
+  source and writes it once so the badge, kernel driver, and firmware state
+  agree. When AC is unplugged while an AC-only mode is active, CiNitro waits
+  for power to settle and switches to the remembered battery mode. When AC
+  returns it restores the remembered AC mode. Modes already safe for battery
+  are left untouched during normal operation.
 - **Fan control:** Auto / Max / Custom. Auto and Max show a live
   `CPU … · GPU … RPM` summary. Custom reveals one draggable slider per fan
   (20–100% in 5% steps, scroll wheel steps by 5%). Changing to Eco or Quiet can

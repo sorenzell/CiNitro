@@ -8,6 +8,7 @@ const Cairo = imports.cairo;
 const Clutter = imports.gi.Clutter;
 const Desklet = imports.ui.desklet;
 const Gettext = imports.gettext;
+const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
 const Main = imports.ui.main;
 const Pango = imports.gi.Pango;
@@ -637,6 +638,10 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._powerWasOnAc = null;
         this._powerPendingOnAc = null;
         this._powerPendingSince = 0;
+        this._lastMonoAt = 0;
+        this._sleepWatchActive = false;
+        this._sleepSubscriptionId = 0;
+        this._systemBus = null;
 
         this._bindSettings();
         this._collector = new Collector.TelemetryCollector();
@@ -662,8 +667,10 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._applyLayout();
         this._applyExpanded();
         this._lastTickAt = Date.now();
+        this._lastMonoAt = GLib.get_monotonic_time() / 1000;
         this._scheduleNext(350);
         this._startWatchdog();
+        this._watchSystemSleep();
     }
 
     // ----- settings --------------------------------------------------------
@@ -2323,9 +2330,53 @@ class CiNitroDesklet extends Desklet.Desklet {
         this._scheduleNext(0);
     }
 
+    _watchSystemSleep() {
+        try {
+            this._systemBus = Gio.bus_get_sync(Gio.BusType.SYSTEM, null);
+            this._sleepSubscriptionId = this._systemBus.signal_subscribe(
+                "org.freedesktop.login1",
+                "org.freedesktop.login1.Manager",
+                "PrepareForSleep",
+                "/org/freedesktop/login1",
+                null,
+                Gio.DBusSignalFlags.NONE,
+                (connection, sender, path, iface, signal, params) => {
+                    if (this._destroyed) return;
+                    try {
+                        const starting = params.get_child_value(0).get_boolean();
+                        if (!starting) this._onSystemResumed();
+                    } catch (e) {
+                        // Ignore malformed signals.
+                    }
+                }
+            );
+            this._sleepWatchActive = this._sleepSubscriptionId > 0;
+        } catch (e) {
+            this._sleepWatchActive = false;
+            this._sleepSubscriptionId = 0;
+            this._systemBus = null;
+        }
+    }
+
+    _onSystemResumed() {
+        if (this._destroyed) return;
+        // Some firmware resets the Acer thermal profile (usually to Balanced)
+        // across suspend/resume. Treat the next stable power sample like
+        // startup so the remembered mode is restored and synced again.
+        this._powerWasOnAc = null;
+    }
+
     _tick() {
         if (this._destroyed) return;
-        this._lastTickAt = Date.now();
+        const wallNow = Date.now();
+        const monoNow = GLib.get_monotonic_time() / 1000;
+        if (!this._sleepWatchActive && this._lastMonoAt > 0) {
+            const wallGap = wallNow - this._lastTickAt;
+            const monoGap = monoNow - this._lastMonoAt;
+            if (wallGap - monoGap > 2000) this._onSystemResumed();
+        }
+        this._lastTickAt = wallNow;
+        this._lastMonoAt = monoNow;
         let firstMapped = false;
         if (!this._initialClampDone && this.actor && this.actor.mapped) {
             const [w, h] = this.actor.get_transformed_size();
@@ -3226,6 +3277,14 @@ class CiNitroDesklet extends Desklet.Desklet {
         }
         for (const id of this._watchdogIds) this._removeSource(id);
         this._watchdogIds = [];
+        if (this._sleepSubscriptionId && this._systemBus) {
+            try {
+                this._systemBus.signal_unsubscribe(this._sleepSubscriptionId);
+            } catch (e) {}
+        }
+        this._sleepSubscriptionId = 0;
+        this._sleepWatchActive = false;
+        this._systemBus = null;
         this._pendingResize = null;
         if (this._dragEndId && this._draggable) {
             try {
